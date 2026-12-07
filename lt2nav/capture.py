@@ -109,3 +109,17 @@ def find_roblox_player():
         if best is None or b["Width"] * b["Height"] > best[1]["Width"] * best[1]["Height"]:
             best = (w["kCGWindowNumber"], b)
     return best
+
+
+def grab_rect(window_id, x, y, w, h):
+    """BGR image of part of a window at full (Retina) resolution; (x, y, w, h) in screen points."""
+    opts = Quartz.kCGWindowImageBoundsIgnoreFraming | Quartz.kCGWindowImageBestResolution
+    img = Quartz.CGWindowListCreateImage(Quartz.CGRectMake(x, y, w, h), Quartz.kCGWindowListOptionIncludingWindow,
+                                         window_id, opts)
+    if img is None:
+        return None
+    iw, ih = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    bpr = Quartz.CGImageGetBytesPerRow(img)
+    data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img))
+    a = np.frombuffer(data, np.uint8).reshape(ih, bpr // 4, 4)[:, :iw, :3]
+    return np.ascontiguousarray(a)

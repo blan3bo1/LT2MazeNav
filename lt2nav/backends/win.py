@@ -363,7 +363,7 @@ class INPUT(ctypes.Structure):
 
 
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
-SCAN = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "i": 0x17}
+SCAN = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20, "i": 0x17, "shift": 0x2A, "f3": 0x3D, "1": 0x02}
 KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE = 0x2, 0x8
 TAG = 0x4C5432
 
@@ -386,6 +386,13 @@ class Keys:
 
     def tap(self, k):
         self.set(k, True); time.sleep(0.04); self.set(k, False)
+
+    def combo(self, mod, k):
+        """Press k with modifier mod held (e.g. "shift", "f3": Roblox's debug stats). A synthetic F3 is F3 whatever
+        the keyboard's Fn / media-key setting (that only changes what the physical key sends)."""
+        self.set(mod, True); time.sleep(0.04)
+        self.tap(k)
+        time.sleep(0.04); self.set(mod, False)
 
     def release_all(self):
         for k in list(self.down):

@@ -349,6 +349,7 @@ class App:
         self.settings = Settings()
         self.worker = Worker(self.be, args.dest, args.door, args.fps, debug=args.debug,
                              stream_visible=self.settings["stream_visible"])
+        self.worker.auto_panel = self.settings["auto_stats_panel"]
         self.worker.start()
         self.overlay = Overlay(self.worker, self.be)
         self.overlay.show_arrows = self.settings["show_arrows"]
@@ -420,6 +421,10 @@ class App:
             a.setEnabled(False)
             a.setText("Visible in screen sharing / streams (always, on Linux)")
         dm.addAction(a); self.display_actions["stream_visible"] = a
+        dm.addSeparator()
+        a = QAction("Open Roblox debug stats for exact position (Shift+F3)", dm, checkable=True)
+        a.triggered.connect(lambda on: self.set_setting("auto_stats_panel", on))
+        dm.addAction(a); self.display_actions["auto_stats_panel"] = a
         mm = m.addMenu("Model")
         gm = QActionGroup(mm)
         cur = active_model()
@@ -454,6 +459,8 @@ class App:
             self.overlay.show_arrows = bool(on)
         elif key == "stream_visible":
             self.worker.set_stream_visible(on)
+        elif key == "auto_stats_panel":
+            self.worker.auto_panel = bool(on)
 
     def reset_entrance(self):
         if self.worker.engine is not None:

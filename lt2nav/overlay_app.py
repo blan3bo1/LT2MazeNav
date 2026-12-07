@@ -282,6 +282,7 @@ class AppDelegate(NSObject):
         a = self.args
         self.settings = Settings()
         self.worker = Worker(backend, a.dest, a.door, a.fps, debug=a.debug, stream_visible=self.settings["stream_visible"])
+        self.worker.auto_panel = self.settings["auto_stats_panel"]
         self.worker.start()
         behaviour = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
                      | NSWindowCollectionBehaviorStationary)
@@ -355,7 +356,8 @@ class AppDelegate(NSObject):
         self.display_items = {}
         for key, label in (("show_arrows", "Navigation arrows"), ("show_minimap", "Minimap"),
                            ("show_directions", "Turn-by-turn directions"), (None, None),
-                           ("stream_visible", "Visible in screen sharing / streams")):
+                           ("stream_visible", "Visible in screen sharing / streams"), (None, None),
+                           ("auto_stats_panel", "Open Roblox debug stats for exact position (Shift+F3)")):
             if key is None:
                 dm.addItem_(NSMenuItem.separatorItem())
                 continue
@@ -407,6 +409,8 @@ class AppDelegate(NSObject):
             self.view.show_arrows = on
         elif key == "stream_visible":
             self.apply_sharing()
+        elif key == "auto_stats_panel":
+            self.worker.auto_panel = on
         self.refresh_menu()
 
     def openMap_(self, _):

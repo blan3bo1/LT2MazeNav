@@ -10,6 +10,7 @@ DEFAULTS = {
     "show_directions": True,    # turn-by-turn box above the minimap
     "stream_visible": True,     # overlay shows up in screen sharing / streams (Discord, OBS)
     "map_zoom": 1,              # index into hud.ZOOMS
+    "auto_stats_panel": True,   # open Roblox's debug stats (Shift+F3) when it isn't showing: exact position from it
 }
 
 

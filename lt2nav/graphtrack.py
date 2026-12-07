@@ -192,6 +192,7 @@ class GraphTracker:
         self.relocalized = False      # the tracked position switched to a different place this frame
         self.track = None             # surface node the reported position follows
         self.conf_pos = self.conf_t = None
+        self.char = None              # last character position from the debug panel (set_fix)
         self.pending = 0
         self.lost = True
         self._last_band = None
@@ -315,6 +316,65 @@ class GraphTracker:
             post = like * self.allowed + 1e-12
         self.belief = post / post.sum()
         self._summarise(dt)
+        return self.pose()
+
+    FIX_BACK = 12.0     # studs the third-person camera sits behind the character (the engine assumes the same)
+
+    def set_fix(self, fix, yaw, pitch, height, t):
+        """Exact character position (from Roblox's debug panel) instead of a map-matching update.
+
+        fix = (x, y, z) of the character. Sets the camera pose the rest of the engine expects (FIX_BACK studs
+        behind it along the camera heading, on the floor under the character) and keeps the belief on that spot,
+        so map matching carries on from the right place if the panel goes away. Returns pose() or None when the
+        character isn't over the maze's floor."""
+        g = self.g
+        cx, cy, cz = (float(v) for v in fix)
+        dt = 0.15 if self.t_last is None else min(2.0, max(0.02, t - self.t_last))
+        self.t_last = t
+        # the floor under the character: the highest surface node close below it
+        idx = g.ball((cx, cy - 4.0, cz), 8.0)
+        if len(idx):
+            p = g.pos[idx]
+            dxz = np.hypot(p[:, 0] - cx, p[:, 2] - cz)
+            ok = (dxz < 4.5) & (p[:, 1] <= cy - 0.5) & (p[:, 1] >= cy - 12.0)
+            idx = idx[ok]
+        if not len(idx):
+            self.inside = 0.0           # not above the maze floor: outside (or somewhere the map doesn't cover)
+            self.confidence = 0.0
+            self.relocalized = False
+            return None
+        floor = float(g.pos[idx, 1].max())
+        self.yaw = yaw if self.yaw is None else _wrap(self.yaw + 0.6 * _wrap(yaw - self.yaw))
+        self.pitch = pitch if self.pitch is None else self.pitch + 0.5 * (pitch - self.pitch)
+        self.height = height if self.height is None else self.height + 0.4 * (height - self.height)
+        fwd, _ = axes(self.yaw)
+        cam = np.array([cx - fwd[0] * self.FIX_BACK, floor + self.height, cz - fwd[1] * self.FIX_BACK])
+        prev = None if self.char is None else self.char
+        self.relocalized = self.pos is None or self.char is None or math.hypot(cx - prev[0], cz - prev[2]) > 30.0
+        if prev is not None and not self.relocalized:
+            v = math.hypot(cx - prev[0], cz - prev[2]) / dt
+            self.speed = v if self.speed is None else 0.7 * self.speed + 0.3 * v
+        else:
+            self.speed = None
+        self.char = (cx, cy, cz)
+        # belief: a tight blob around the camera's spot, so a hand-over to map matching starts locked on
+        near = g.ball((cam[0], floor, cam[2]), 10.0)
+        if len(near):
+            d2 = ((g.pos[near][:, [0, 2]] - cam[[0, 2]]) ** 2).sum(1)
+            b = np.zeros(g.n)
+            b[near] = np.exp(-0.5 * d2 / 9.0) * self.allowed[near]
+            if b.sum() > 0:
+                self.belief = b / b.sum()
+                self.track = self.node = int(near[np.argmin(d2)])
+                self.conf_pos, self.conf_t = g.pos[self.node].copy(), t
+        self.pending = 0
+        self.inside = 1.0
+        self.n += 1
+        self.confidence = 1.0
+        self.lost = False
+        self.fit = 1.0
+        self.floor = floor
+        self.pos = cam
         return self.pose()
 
     def _reach(self, node, hops):

@@ -145,7 +145,8 @@ class Grabber:
 
 # ------------------------------------------------------------------------------------------------ keys
 KEYSYMS = {"w": ("w",), "a": ("a",), "s": ("s",), "d": ("d",), "up": ("Up",), "down": ("Down",), "left": ("Left",),
-           "right": ("Right",), "space": ("space",), "f8": ("F8",), "i": ("i",), "esc": ("Escape",)}
+           "right": ("Right",), "space": ("space",), "f8": ("F8",), "i": ("i",), "esc": ("Escape",),
+           "shift": ("Shift_L",), "f3": ("F3",), "1": ("1",)}
 DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right")}
 
 
@@ -226,6 +227,13 @@ class Keys:
 
     def tap(self, k):
         self.set(k, True); time.sleep(0.04); self.set(k, False)
+
+    def combo(self, mod, k):
+        """Press k with modifier mod held (e.g. "shift", "f3": Roblox's debug stats). A synthetic F3 is F3 whatever
+        the keyboard's Fn / media-key setting (that only changes what the physical key sends)."""
+        self.set(mod, True); time.sleep(0.04)
+        self.tap(k)
+        time.sleep(0.04); self.set(mod, False)
 
     def release_all(self):
         for k in list(self.down):

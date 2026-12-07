@@ -15,6 +15,7 @@ import numpy as np
 from .autopilot import Autopilot
 from .imgops import png_bytes
 from .paths import LOGS
+from .statspanel import LINE, PanelFeed
 from .world import DESTINATIONS, WAYPOINT
 
 SAVE_EVERY = int(os.environ.get("LT2_SAVE_EVERY", "15"))
@@ -74,6 +75,11 @@ class Worker(threading.Thread):
         self.prev_dest = dest if dest != WAYPOINT else "fineart"
         self.win = None             # last Roblox window seen by the capture thread
         self.autopilot = Autopilot(frontmost=backend.frontmost)
+        self.panel = PanelFeed()        # exact position from Roblox's debug stats panel, when it is open
+        self.auto_panel = True          # open the panel (Shift+F3) when it isn't showing
+        self._panel_wait = None         # since when the coordinates have been missing while in game
+        self._panel_state = None        # None | "trying" | "done" (seen: the player is in charge) | "gave_up"
+        self._panel_opens = self._panel_pages = 0
         self.keysampler = backend.KeySampler()
         self.keysampler.start()
 
@@ -250,6 +256,8 @@ class Worker(threading.Thread):
                 self.latest = None
             if getattr(self.engine.tracker, "n", 1):
                 self.engine.reset_tracking()
+            self._panel_state, self._panel_wait = None, None      # a new game: offer the coordinates again
+            self._panel_opens = self._panel_pages = 0
             if self.autopilot.enabled:
                 self.autopilot.disengage("Autopilot off (left the game)")
             self.message = "Waiting for Lumber Tycoon 2…"
@@ -299,9 +307,16 @@ class Worker(threading.Thread):
         x, y, cw, ch = win["content"]
         scale = img.shape[1] / win["bounds"][2]
         frame = img[int(round(win["tb"] * scale)):, :]
+        fix = self.panel(frame, t_cap)
+        self._panel_autoopen(frame, t_cap)
         frame = frame.copy(); frame[: int(0.075 * frame.shape[0])] = 0   # Roblox top bar / banners: never in training renders
+        if self.panel.sp.loc is not None:
+            # the panel isn't in the training renders either: black it out like the top bar
+            H, W = frame.shape[:2]
+            x0, y0, s = self.panel.sp.loc
+            frame[int(H // 3 + y0 - 8 * LINE / s):, max(int(W // 2 + x0 - 8 / s), 0):] = 0
         keys = self.keysampler.take()
-        st = self.engine.step(frame, t=t_cap, keys=keys)          # timestamps = capture time, so drawing can catch up
+        st = self.engine.step(frame, t=t_cap, keys=keys, fix=fix)  # timestamps = capture time, so drawing can catch up
         self.autopilot.control(st, self.engine, t_cap)
         st["frame_wh"] = (frame.shape[1], frame.shape[0])
         st["scale"] = (cw / frame.shape[1], ch / frame.shape[0])
@@ -313,7 +328,8 @@ class Worker(threading.Thread):
                    "inside": round(float(tr.inside), 2), "showing": st.get("showing"), "why": st.get("why", ""),
                    "status": st.get("status", ""), "reloc": bool(getattr(tr, "relocalized", False)),
                    "door": st.get("door"), "rem": st.get("remaining"), "ap": self.autopilot.status if self.autopilot.enabled else "",
-                   "keys": [round(keys["thr"], 3), round(keys["steer"], 3), round(keys["t"], 3)], "coast": bool(st.get("coasting"))}
+                   "keys": [round(keys["thr"], 3), round(keys["steer"], 3), round(keys["t"], 3)], "coast": bool(st.get("coasting")),
+                   "fix": None if fix is None else [round(float(v), 2) for v in fix]}
             self._log.write(json.dumps(rec) + "\n"); self._log.flush()
             if nmini % SAVE_EVERY == 0:
                 save_frame(LOGS / "live_frames" / str(int(t_cap * 1000)), frame)
@@ -331,6 +347,60 @@ class Worker(threading.Thread):
                 traceback.print_exc()
         with self.lock:
             self.latest = ((x, y, cw, ch), st)
+
+    PANEL_WAIT = 3.0     # s in game without the coordinates before starting to open them
+    PAGE_STEP = 0.8      # s between key presses (time for the game to draw the result and us to read it)
+    MAX_OPENS = 2        # Shift+F3 presses (it toggles: never keep hammering it)
+    MAX_PAGES = 10       # Shift+1 presses (cycles the stats pages; the coordinates are on "Streaming")
+
+    def _panel_autoopen(self, frame, t):
+        """Bring up the coordinates in Roblox's debug stats so the exact position can be read from them:
+        Shift+F3 shows the stats (only when no stats page is showing: it toggles), Shift+1 steps through the pages
+        until "Streaming" (the game remembers the last page). One key press at a time, each result read before
+        the next. Only while Roblox is the frontmost app (keys go to whatever is), never while the autopilot drives,
+        and once the coordinates have shown the player is in charge: closing them keeps them closed."""
+        if self.panel.visible(t):
+            if self._panel_state == "trying":
+                print("stats panel: coordinates showing", flush=True)
+            self._panel_state = "done"
+            self._panel_wait = None
+            return
+        if self._panel_state in ("done", "gave_up") or not self.auto_panel or self.autopilot.enabled:
+            return
+        if not self.be.frontmost(self.win) or not self.be.post_access_ok():
+            self._panel_wait = None
+            return
+        if self._panel_wait is None:
+            self._panel_wait = t
+            return
+        if t - self._panel_wait < (self.PANEL_WAIT if self._panel_state is None else self.PAGE_STEP):
+            return
+        try:
+            if getattr(self, "_keys", None) is None:
+                self._keys = self.be.Keys()
+            if self.panel.sp.any_page(PanelFeed.region(frame)):
+                if self._panel_pages >= self.MAX_PAGES:
+                    self._panel_state = "gave_up"
+                    print("stats panel: no coordinates page found", flush=True)
+                    return
+                self._keys.combo("shift", "1")
+                self._panel_pages += 1
+                print("stats panel: Shift+1", flush=True)
+            else:
+                if self._panel_opens >= self.MAX_OPENS:
+                    self._panel_state = "gave_up"
+                    print("stats panel: didn't open", flush=True)
+                    return
+                self._keys.combo("shift", "f3")
+                self._panel_opens += 1
+                print("stats panel: Shift+F3", flush=True)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            self._panel_state = "gave_up"
+            return
+        self._panel_state = "trying"
+        self._panel_wait = t
+        self.panel.t_try = -1e9            # look for the coordinates on the next frame
 
     def frame_shapes(self, latest, debug_log=None):
         """Shapes to draw now (route extrapolated to the current time), in overlay coordinates. UI thread."""

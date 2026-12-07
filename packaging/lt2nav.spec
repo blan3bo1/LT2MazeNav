@@ -15,6 +15,7 @@ datas = [
     (str(ROOT / "data" / "cells.npz"), "data"),
     (str(ROOT / "data" / "floormap.npz"), "data"),
     (str(ROOT / "models" / "motion.npz"), "models"),
+    (str(ROOT / "lt2nav" / "statsfont.npz"), "lt2nav"),       # glyphs for reading Roblox's debug stats panel
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "packaging" / "THIRD_PARTY_NOTICES.md"), "."),
 ]

@@ -146,8 +146,12 @@ class NavEngine:
         return cell, yaw, float(o["pitch"][0]), float(o["height"][0]) * 10.0, sigmoid(o["inside"][0]), bev
 
     # ------------------------------------------------------------------ main step
-    def step(self, frame, t=None, keys=None):
+    FIX_SD = (0.6, 0.4)     # position noise (along, across; studs) of the camera pose built from a panel fix
+
+    def step(self, frame, t=None, keys=None, fix=None):
         """frame: BGR game-content image (window minus title bar). Returns a state dict for drawing.
+        fix: exact character position (x, y, z) read from Roblox's debug panel (statspanel), or None; with it the
+        position comes from there and map matching is skipped (the network still gives the camera heading).
         st["render"] (when guidance is on) holds the world-space route and the smoothed pose; call
         render_shapes(st["render"], now, W, H) to draw it at any time, extrapolating the pose."""
         H, W = frame.shape[:2]
@@ -172,7 +176,11 @@ class NavEngine:
                     self.vo.reset()
                 self.was_outside = False
             tr.parked = self._parked(keys, t) and bool(getattr(tr, "still", False))
-            pose = tr.update(cell, yaw, pitch, height, inside, bev, t, informative=informative, weight=weight)
+            if fix is not None and hasattr(tr, "set_fix"):
+                pose = tr.set_fix(fix, yaw, pitch, height, t)
+            else:
+                fix = None
+                pose = tr.update(cell, yaw, pitch, height, inside, bev, t, informative=informative, weight=weight)
         else:
             pose = self.tracker.update(cell, yaw, pitch, height, inside, t)
         tr = self.tracker
@@ -181,6 +189,14 @@ class NavEngine:
               "pose": pose, "pin": None, "remaining": None, "status": "", "render": None, "showing": False}
         sched = door_schedule()
         st["door_until"] = datetime.datetime.fromtimestamp(sched[0][1])
+        st["fix"] = fix is not None
+        if pose is None and fix is not None:
+            self.show(False, force_off=True)
+            self.anchor.reset()
+            self.was_outside = True
+            st["status"] = ("You're outside the maze" if self.dest == "entrance"
+                            else "Not in the maze area – drive to the cave entrance on the Tropics island")
+            return st
         if pose is None:
             st["status"] = "Localizing…"
             return st
@@ -197,9 +213,9 @@ class NavEngine:
             self.relocks = getattr(self, "relocks", 0) + 1
             self.smoother.reset()
             self.anchor.reset()
-        ok = tr.confidence >= self.min_confidence and tr.n >= 4
+        ok = fix is not None or (tr.confidence >= self.min_confidence and tr.n >= 4)
         st["why"] = "" if ok else ("low confidence" if tr.n >= 4 else "starting")
-        if ok and self.gate is not None:
+        if ok and self.gate is not None and fix is None:
             ok, why, st["consensus"] = self.gate.check(tr, self.door, self.dest)
             st["why"] = why
             if why == "no route":
@@ -217,12 +233,16 @@ class NavEngine:
             self.coast_dist = getattr(self, "coast_dist", 0.0) + d
         if not coasting:
             px, pz, pyaw = tr.pos[0], tr.pos[2], tr.yaw
-            if self.refiner is not None and informative and bev is not None:
+            if self.refiner is not None and informative and bev is not None and fix is None:
                 # line the network's local floor layout up with the map: a pose consistent with the walls it sees
                 px, pz, pyaw, self.ref_info = self.refiner.refine(bev, px, pz, pyaw, tr.floor)
             if isinstance(self.smoother, MotionFilter):
+                sd = self.smoother.sd_along, self.smoother.sd_lat
+                if fix is not None:
+                    self.smoother.sd_along, self.smoother.sd_lat = self.FIX_SD
                 sm = self.smoother.update(pyaw, tr.pitch, tr.height, px, pz, tr.floor, t, keys=keys,
                                           still=bool(getattr(tr, "still", False)))
+                self.smoother.sd_along, self.smoother.sd_lat = sd
             else:
                 sm = self.smoother.update(pyaw, tr.pitch, tr.height, px, pz, tr.floor, t)
         if ok:
@@ -244,6 +264,8 @@ class NavEngine:
         fwd = np.array([-math.sin(sm["yaw"]), 0.0, -math.cos(sm["yaw"])])
         car = np.array([sm["x"], sm["floor"], sm["z"]]) + fwd * 12.0   # the car is ahead of a third-person camera
         car[1] = sm["floor"]
+        if fix is not None:
+            car = np.array([fix[0], tr.floor, fix[2]])                   # known exactly
         route = self.anchor.update(car, self.door, self.dest)
         if coasting and route is not None:
             # no floor height from tracking: take it from the route under the car (ramps keep climbing)
