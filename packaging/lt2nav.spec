@@ -51,7 +51,7 @@ exe = EXE(
     upx=False,
     target_arch=None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=not (mac or win), upx=False, name="LT2MazeNav")
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="LT2MazeNav")
 if mac:
     app = BUNDLE(
         coll,
