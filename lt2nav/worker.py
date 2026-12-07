@@ -8,11 +8,12 @@ import os
 import threading
 import time
 import traceback
+from pathlib import Path
 
-import cv2
 import numpy as np
 
 from .autopilot import Autopilot
+from .imgops import png_bytes
 from .paths import LOGS
 from .world import DESTINATIONS
 
@@ -38,6 +39,15 @@ def shutdown_and_exit(worker=None, code=0):
         except Exception:  # noqa: BLE001
             pass
     os._exit(code)
+
+
+def save_frame(stem, frame):
+    """Debug frames for tools/replay_live.py: JPEG when OpenCV is installed (source checkouts), else PNG."""
+    try:
+        import cv2
+        cv2.imwrite(str(stem) + ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    except ImportError:
+        Path(str(stem) + ".png").write_bytes(png_bytes(frame))
 
 
 class Worker(threading.Thread):
@@ -230,7 +240,7 @@ class Worker(threading.Thread):
                    "keys": [round(keys["thr"], 3), round(keys["steer"], 3), round(keys["t"], 3)], "coast": bool(st.get("coasting"))}
             self._log.write(json.dumps(rec) + "\n"); self._log.flush()
             if nmini % SAVE_EVERY == 0:
-                cv2.imwrite(str(LOGS / "live_frames" / f"{int(t_cap * 1000)}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                save_frame(LOGS / "live_frames" / str(int(t_cap * 1000)), frame)
         self.rate = 0.8 * getattr(self, "rate", 0.0) + 0.2 / max(1e-3, t_cap - getattr(self, "_last_t", t_cap - 1))
         self._last_t = t_cap
         with self.lock:
@@ -247,10 +257,9 @@ class Worker(threading.Thread):
         if st.get("route") is not None and e.anchor.full is not None:
             route = e.anchor.full[e.anchor.idx:]
         img = self.mini.render(route=route, cam=cam, yaw=yaw, dest=st["dest"])
-        ok, png = cv2.imencode(".png", img)
-        if ok:
-            with self.lock:
-                self.minimap = png.tobytes()
+        png = png_bytes(img)
+        with self.lock:
+            self.minimap = png
 
     def frame_shapes(self, latest, debug_log=None):
         """Shapes to draw now (route extrapolated to the current time), in overlay coordinates. UI thread."""

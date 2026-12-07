@@ -5,14 +5,12 @@ import os
 import time
 from pathlib import Path
 
-import cv2
 import numpy as np
-import torch
-import torch.nn.functional as F
 
+from .imgops import bgr2gray, pad_lr, resize_area
 from .camera import CANON_W, CANON_H, CANON_VFOV, R_from_yaw_pitch, project
 from .cells import load_cells
-from .model import PoseNet, preprocess_bgr, yaw_from_bins
+from .netio import load_net, preprocess, softmax, sigmoid, yaw_from_bins
 from .router import Router
 from .tracker import PoseTracker
 from .bevmatch import GridTracker
@@ -37,12 +35,12 @@ def to_canonical(frame):
         out = frame[:, x0:x0 + cw]
     else:
         pad = (cw - w) // 2
-        out = cv2.copyMakeBorder(frame, 0, 0, pad, cw - w - pad, cv2.BORDER_CONSTANT, value=0)
-    return cv2.resize(out, (CANON_W, CANON_H), interpolation=cv2.INTER_AREA)
+        out = pad_lr(frame, pad, cw - w - pad)
+    return resize_area(out, CANON_W, CANON_H)
 
 
 # Trained networks the overlay can switch between (menu bar > Model): see modelstore.py.
-from .modelstore import MODELS, DEFAULT_MODEL, active_model, set_active_model, load_checkpoint  # noqa: E402,F401
+from .modelstore import MODELS, DEFAULT_MODEL, active_model, set_active_model  # noqa: E402,F401
 
 
 def model_path(k):
@@ -54,14 +52,10 @@ class NavEngine:
     def __init__(self, model_path, dest="fineart", door_override=None, device=None,
                  tracker_beta=0.035, min_confidence=0.5, use_vo=False, use_align=False, use_bevref=True,
                  use_motion=True):
-        self.dev = torch.device(device or ("mps" if torch.backends.mps.is_available() else "cpu"))
-        sd, n_cells, arch = load_checkpoint(model_path)
-        self.model = PoseNet(n_cells, pretrained=False, arch=arch)
-        self.model.load_state_dict(sd, strict=False)
-        self.model.to(self.dev).eval()
+        self.net = load_net(model_path, device)
         self.model_path = Path(model_path)
         self.router = Router()
-        self.has_bev = any(k.startswith("bev.") for k in sd)
+        self.has_bev = self.net.has_bev
         # layout-matching tracker when the model predicts the top-down layout; appearance-only tracker otherwise
         self.tracker = GraphTracker(beta=tracker_beta, cell_alpha=0.3) if self.has_bev else PoseTracker(self.router)
         self._thumb = None          # last frame that was used as evidence (tiny grey), to spot unchanged frames
@@ -140,20 +134,16 @@ class NavEngine:
 
     def load_weights(self, path):
         """Swap the network for another checkpoint of the same architecture and restart localization."""
-        sd, n_cells, arch = load_checkpoint(path)
-        model = PoseNet(n_cells, pretrained=False, arch=arch)
-        model.load_state_dict(sd, strict=False)
-        self.model = model.to(self.dev).eval()
+        self.net = load_net(path, getattr(self.net, "dev", None))
         self.model_path = Path(path)
         self.reset_tracking()
 
-    @torch.no_grad()
     def infer(self, canon_bgr):
-        o = self.model(preprocess_bgr(canon_bgr).to(self.dev))
-        cell = F.softmax(o["cell"][0], -1).float().cpu().numpy()
-        yaw = yaw_from_bins(F.softmax(o["yaw"][0], -1).float().cpu().numpy())
-        bev = o["bev"][0].float().cpu().numpy() if "bev" in o else None
-        return cell, yaw, float(o["pitch"][0]), float(o["height"][0]) * 10.0, float(torch.sigmoid(o["inside"][0])), bev
+        o = self.net(preprocess(canon_bgr))
+        cell = softmax(o["cell"][0]).astype(np.float32)
+        yaw = yaw_from_bins(softmax(o["yaw"][0]))
+        bev = o["bev"][0].astype(np.float32) if "bev" in o else None
+        return cell, yaw, float(o["pitch"][0]), float(o["height"][0]) * 10.0, sigmoid(o["inside"][0]), bev
 
     # ------------------------------------------------------------------ main step
     def step(self, frame, t=None, keys=None):
@@ -283,7 +273,7 @@ class NavEngine:
 
     def evidence_weight(self, canon_bgr, t, ref_dt=0.15, still=EVIDENCE_STILL):
         """How much new information this frame carries, relative to one frame of the 7/s test drives."""
-        th = cv2.resize(cv2.cvtColor(canon_bgr, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA).astype(np.float32)
+        th = resize_area(bgr2gray(canon_bgr), 64, 36).astype(np.float32)
         if self._thumb is None or self._t_ev is None:
             self._thumb, self._t_ev = th, t
             return 1.0
@@ -371,7 +361,7 @@ class NavEngine:
     @staticmethod
     def frame_informative(canon_bgr):
         """False for flat frames (loading/fade screens, camera clipped into a wall): nothing to localise from."""
-        return float(cv2.cvtColor(canon_bgr, cv2.COLOR_BGR2GRAY).std()) >= 2.0
+        return float(bgr2gray(canon_bgr).std()) >= 2.0
 
     def remaining_on_route(self):
         a = self.anchor
@@ -457,6 +447,7 @@ class NavEngine:
 
 # ---------------------------------------------------------------------- OpenCV rendering (offline demo / debugging)
 def draw_cv(img, st):
+    import cv2   # debug drawing for the tools (OpenCV isn't in the packaged apps)
     out = img.copy()
     for sh in st["shapes"]:
         poly = np.round(sh["poly"]).astype(np.int32)

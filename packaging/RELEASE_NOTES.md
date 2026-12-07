@@ -1,25 +1,31 @@
 AR navigation arrows for the Lumber Tycoon 2 Tropics cave maze, with an optional autopilot.
 
 > [!WARNING]
-> **Early release (0.1), not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
+> **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
 > the Windows and Linux versions build and pass automated checks but haven't been tried against the real game yet.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
+## What's new in 0.2
+
+- **Much smaller downloads.** The app now runs its network with ONNX Runtime instead of PyTorch and does its image
+  processing without OpenCV. Same model, same results, and the network runs about twice as fast on the CPU.
+- The model is now an ONNX file. 0.2 downloads it once on first launch (about 85 MB), even if you used 0.1 before.
+
 ## Downloads
 
 | System | File |
 |---|---|
-| macOS 12.3+ on Apple silicon (M1 or newer) | `LT2MazeNav-{{VERSION}}-macOS-arm64.zip` |
+| macOS 12.3+ on Apple silicon (M1 or newer) | `LT2MazeNav-{{VERSION}}-macOS-arm64.dmg` |
 | Windows 10 (version 2004 or newer) / 11, 64-bit | `LT2MazeNav-{{VERSION}}-Windows-x64.zip` |
-| Linux x64, X11 session | `LT2MazeNav-{{VERSION}}-Linux-x64.tar.gz` |
+| Linux x64, X11 session | `LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` |
 
 Intel Macs aren't supported (the machine-learning library no longer ships for them).
 
 ## First launch
 
-**macOS.** Unzip and move **LT2 Maze Nav** to Applications. The app isn't notarized by Apple, so the first time macOS
+**macOS.** Open the `.dmg` and drag **LT2 Maze Nav** onto Applications. The app isn't notarized by Apple, so the first time macOS
 says it can't verify it: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 Then allow **Screen Recording** (needed to see the game) and, if you want the autopilot, **Accessibility**.
 After updating to a new version, macOS may ask for these permissions again.
@@ -28,7 +34,7 @@ After updating to a new version, macOS may ask for these permissions again.
 folder. The app isn't code-signed, so SmartScreen may say "Windows protected your PC": click **More info → Run
 anyway**. Play Roblox in a window or in its default (borderless) full screen. The app's menu is the tray icon.
 
-**Linux.** `tar -xzf LT2MazeNav-{{VERSION}}-Linux-x64.tar.gz` and run `LT2MazeNav/LT2MazeNav`. Needs an **X11**
+**Linux.** `tar -xJf LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` and run `LT2MazeNav/LT2MazeNav`. Needs an **X11**
 session (Wayland doesn't allow overlays over other apps) with a compositing desktop, and Roblox through Sober.
 
 On first launch the app downloads its model (about 85 MB) from this page and checks its SHA-256 before using it.

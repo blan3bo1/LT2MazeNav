@@ -1,11 +1,11 @@
 """The pose networks the overlay can use: registry, safe loading, verified download.
 
-Release format: float16 safetensors (tools/export_model.py). Loading safetensors only reads arrays, it can't run
-code, and every file is checked against the SHA-256 pinned below before it is used, whether it was downloaded or
-shipped. A file that doesn't match is refused (and a bad download deleted).
+Release format: ONNX with float16 weights (tools/export_onnx.py), run with ONNX Runtime. Like safetensors, ONNX is
+plain data (protobuf): loading it can't run code. Every file is checked against the SHA-256 pinned below before it
+is used, whether it was downloaded or shipped; a file that doesn't match is refused (and a bad download deleted).
 
-Training checkpoints (.pt pickles) are still accepted in a source checkout, loaded with weights_only=True.
-Packaged builds never load pickles.
+In a source checkout the PyTorch formats still work too: float16 safetensors (tools/export_model.py, also pinned)
+and training checkpoints (.pt pickles, loaded with weights_only=True). Packaged builds only load the ONNX files.
 """
 import hashlib
 import os
@@ -16,19 +16,24 @@ from pathlib import Path
 
 from .paths import FROZEN, USER_MODELS, model_search_dirs
 
-FORMAT = "lt2nav-posenet-1"
+FORMAT = "lt2nav-posenet-1"            # safetensors header
 
 # Public download location for the model files (release assets on GitHub). The URL is fixed at build time and
 # the files are verified by hash, so a changed or tampered file can't be loaded even if the host were compromised.
 DOWNLOAD_BASE = os.environ.get("LT2_MODEL_URL",
-                               "https://github.com/lt2wiki/LT2MazeNav/releases/download/models-1/")
+                               "https://github.com/lt2wiki/LT2MazeNav/releases/download/models-2/")
 
-# key: (menu label, release file, sha256, training checkpoint used in a source checkout)
+# key: (menu label, release file (.onnx), sha256, PyTorch file used in a source checkout without the release file)
 MODELS = {
-    "v2": ("Standard (recommended)", "bev_v2.f16.safetensors",
-           "21ce7e5adf619dc9fcb4cdf20b7f7c40a317977c5559cd0d56082fc99f7d9daa", "bev_v2.pt"),
-    "v3": ("Entrance-tuned (experimental)", "bev_entr.f16.safetensors",
-           "ba3b425b406f1253689755f376367d2e2876a7795e786f4b729950ffb7f1eb88", "bev_entr.pt"),
+    "v2": ("Standard (recommended)", "bev_v2.f16.onnx",
+           "60bb928efee5f5f49e0e942e8bce542c9a4058cb2f74448cb8d224b487c1c6d5", "bev_v2.pt"),
+    "v3": ("Entrance-tuned (experimental)", "bev_entr.f16.onnx",
+           "ad6a9d038b3c240dafe5cc046c057e2be641f5f2c583d0c49fd55ff733af5f2f", "bev_entr.pt"),
+}
+# float16 safetensors (models-1 release, used by v0.1.x and by the ONNX export)
+SAFETENSORS = {
+    "bev_v2.f16.safetensors": "21ce7e5adf619dc9fcb4cdf20b7f7c40a317977c5559cd0d56082fc99f7d9daa",
+    "bev_entr.f16.safetensors": "ba3b425b406f1253689755f376367d2e2876a7795e786f4b729950ffb7f1eb88",
 }
 DEFAULT_MODEL = "v2"
 _ACTIVE = USER_MODELS / "active.txt"
@@ -46,6 +51,16 @@ def sha256(path, chunk=1 << 20):
     return h.hexdigest()
 
 
+def verify(path):
+    """Raise ModelError unless the file's SHA-256 matches its pin."""
+    path = Path(path)
+    digest = next((m[2] for m in MODELS.values() if m[1] == path.name), None) or SAFETENSORS.get(path.name)
+    if digest is None:
+        raise ModelError(f"{path.name} is not a known model file")
+    if sha256(path) != digest:
+        raise ModelError(f"{path.name} failed its checksum; delete it and restart to download it again")
+
+
 def find(k):
     """Path of a usable file for model k (verified release file, or a dev checkpoint), or None."""
     _, fname, digest, dev = MODELS[k]
@@ -54,9 +69,11 @@ def find(k):
         if p.exists():
             return p
     if not FROZEN:
-        for d in model_search_dirs():
-            if (d / dev).exists():
-                return d / dev
+        st = dev.replace(".pt", ".f16.safetensors")
+        for name in (st, dev):
+            for d in model_search_dirs():
+                if (d / name).exists():
+                    return d / name
     return None
 
 
@@ -125,11 +142,7 @@ def load_checkpoint(path):
     import torch
     path = Path(path)
     if path.suffix == ".safetensors":
-        digest = next((m[2] for m in MODELS.values() if m[1] == path.name), None)
-        if digest is None:
-            raise ModelError(f"{path.name} is not a known model file")
-        if sha256(path) != digest:
-            raise ModelError(f"{path.name} failed its checksum; delete it and restart to download it again")
+        verify(path)
         from safetensors import safe_open
         sd = {}
         with safe_open(str(path), framework="pt") as f:
@@ -141,6 +154,6 @@ def load_checkpoint(path):
                 sd[name] = t.float() if t.is_floating_point() else t
         return sd, int(meta["n_cells"]), meta.get("arch", "resnet34")
     if FROZEN:
-        raise ModelError("packaged builds only load .safetensors models")
+        raise ModelError("packaged builds only load the verified .onnx models")
     ck = torch.load(path, map_location="cpu", weights_only=True)
     return ck["model"], int(ck["n_cells"]), ck.get("arch", "resnet34")

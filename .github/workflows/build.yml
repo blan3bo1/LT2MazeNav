@@ -32,6 +32,7 @@ jobs:
         shell: bash
     env:
       LT2_USER_DIR: ${{ github.workspace }}/_user
+      LT2_SELFTEST_DOWNLOAD: "1"      # self-tests download the published model and run it
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,11 +52,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
 
-      - name: CPU-only torch (Windows / Linux)
-        if: runner.os != 'macOS'
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2
-
-      - name: Dependencies
+      - name: Dependencies (the app's only: no PyTorch)
         run: python -m pip install -r requirements.txt pyinstaller==6.22.3
 
       - name: Self-test from source
@@ -86,9 +83,11 @@ jobs:
         run: |
           mkdir -p out
           case "$RUNNER_OS" in
-            macOS)   ditto -c -k --sequesterRsrc --keepParent "dist/LT2 Maze Nav.app" "out/$ARCHIVE.zip" ;;
-            Windows) (cd dist && 7z a -tzip -mx=7 "../out/$ARCHIVE.zip" LT2MazeNav >/dev/null) ;;
-            *)       tar -C dist -czf "out/$ARCHIVE.tar.gz" LT2MazeNav ;;
+            macOS)       # compressed disk image (LZMA), with an Applications shortcut to drag the app onto
+              mkdir dmg && cp -R "dist/LT2 Maze Nav.app" dmg/ && ln -s /Applications dmg/Applications
+              hdiutil create -volname "LT2 Maze Nav" -srcfolder dmg -format ULMO -ov "out/$ARCHIVE.dmg" ;;
+            Windows) (cd dist && 7z a -tzip -mm=Deflate -mx=9 -mpass=15 "../out/$ARCHIVE.zip" LT2MazeNav >/dev/null) ;;
+            *)       tar -C dist -cf - LT2MazeNav | xz -9e -T0 > "out/$ARCHIVE.tar.xz" ;;
           esac
           cd out && for f in *; do sha256sum "$f" > "$f.sha256" 2>/dev/null || shasum -a 256 "$f" > "$f.sha256"; done
           ls -la
@@ -98,7 +97,9 @@ jobs:
       - name: Sign (Sigstore, keyless)
         run: |
           cd out
-          for f in *.zip *.tar.gz; do [[ -e "$f" ]] && cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null; done
+          for f in *.dmg *.zip *.tar.xz; do
+            if [[ -e "$f" ]]; then cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null; fi
+          done
           ls -la
 
       - uses: actions/upload-artifact@v4

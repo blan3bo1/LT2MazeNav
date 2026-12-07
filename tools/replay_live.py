@@ -11,6 +11,7 @@ import numpy as np, cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lt2nav.engine import NavEngine, to_canonical  # noqa: E402
+from lt2nav.imgops import resize_area  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("run")
@@ -27,10 +28,10 @@ ap.add_argument("--set", action="append", default=[], help="tracker attribute ov
 a = ap.parse_args()
 
 run = Path(a.run)
-files = sorted(glob.glob(str(run / "frames" / "*.jpg")), key=lambda f: int(Path(f).stem))
+files = sorted(glob.glob(str(run / "frames" / "*.jpg")) + glob.glob(str(run / "frames" / "*.png")), key=lambda f: int(Path(f).stem))
 ts = np.array([int(Path(f).stem) / 1000.0 for f in files])
 eng = NavEngine(Path(a.model), device="cpu", door_override=a.door)
-cache = run / f"_net_{Path(a.model).stem}.npz"   # cached network outputs, per model file
+cache = run / f"_net_{Path(a.model).name.replace('.', '_')}.npz"   # cached network outputs, per model file
 if cache.exists():
     z = dict(np.load(cache))
 else:
@@ -41,7 +42,7 @@ else:
         for k, v in zip(("cell", "yaw", "pitch", "height", "inside", "bev"), (cell, yaw, pitch, h, ins, bev)):
             outs[k].append(v)
         outs["info"].append(eng.frame_informative(c))
-        outs["canon_small"].append(cv2.resize(c, (128, 72), interpolation=cv2.INTER_AREA))
+        outs["canon_small"].append(resize_area(c, 128, 72))
     z = {k: np.array(v) for k, v in outs.items()}
     np.savez_compressed(cache, **z)
     print("cached", len(files), "frames")

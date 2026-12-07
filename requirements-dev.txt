@@ -1,0 +1,10 @@
+# Training, evaluation, model export and packaging (on top of the app's requirements.txt).
+-r requirements.txt
+torch==2.15.0
+torchvision==0.29.2
+safetensors==0.8.0
+onnx==1.23.2
+pillow==13.0.0
+pyinstaller==6.22.3
+pyflakes
+opencv-python-headless==5.1.0.95

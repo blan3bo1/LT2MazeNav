@@ -2,6 +2,8 @@
 import numpy as np
 import Quartz
 
+from .imgops import resize_area
+
 def find_window(owner_substr, title_substr=None, min_w=400):
     best = None
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID):
@@ -31,6 +33,24 @@ def grab(window_id, nominal=True):
     return np.ascontiguousarray(a)  # BGRA -> BGR
 
 
+def read_image(path):
+    """Decode an image file (JPEG / PNG) with macOS ImageIO -> BGR uint8, or None."""
+    url = Quartz.CFURLCreateFromFileSystemRepresentation(None, path.encode(), len(path.encode()), False)
+    src = Quartz.CGImageSourceCreateWithURL(url, None)
+    if src is None or Quartz.CGImageSourceGetCount(src) < 1:
+        return None
+    img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    if img is None:
+        return None
+    w, h = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    buf = bytearray(w * h * 4)
+    cs = Quartz.CGColorSpaceCreateWithName(Quartz.kCGColorSpaceSRGB)
+    ctx = Quartz.CGBitmapContextCreate(buf, w, h, 8, w * 4, cs,
+                                       Quartz.kCGImageAlphaNoneSkipFirst | Quartz.kCGBitmapByteOrder32Little)  # BGRX
+    Quartz.CGContextDrawImage(ctx, Quartz.CGRectMake(0, 0, w, h), img)
+    return np.frombuffer(buf, np.uint8).reshape(h, w, 4)[:, :, :3].copy()
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Robust grabbing. In some freshly started processes CGWindowListCreateImage blocks forever inside
 # ScreenCaptureKit (SLSWindowListCreateImageProxying waits on replayd). WindowGrabber probes the fast Quartz path
@@ -53,12 +73,11 @@ class WindowGrabber:
         return box.get("img")
 
     def _screencapture(self, window_id):
-        import cv2
         r = subprocess.run(["screencapture", "-x", "-o", "-t", "jpg", "-l", str(window_id), self._tmp],
                            capture_output=True, timeout=5)
         if r.returncode != 0 or not os.path.exists(self._tmp):
             return None
-        img = cv2.imread(self._tmp, cv2.IMREAD_REDUCED_COLOR_2 if self.half else cv2.IMREAD_COLOR)  # Retina: decode at half size
+        img = read_image(self._tmp)   # full size; grab() area-downscales Retina frames to point size
         try:
             os.remove(self._tmp)
         except OSError:
@@ -67,7 +86,6 @@ class WindowGrabber:
 
     def grab(self, window_id, width_pt=None):
         """BGR image of the window at point resolution (width_pt = window width in points, for retina downscale)."""
-        import cv2
         if self.mode is None:
             img = self._probe(window_id)
             if img is not None:
@@ -75,7 +93,7 @@ class WindowGrabber:
         img = grab(window_id) if self.mode == "quartz" else self._screencapture(window_id)
         if img is not None and width_pt and img.shape[1] > width_pt * 1.2:
             h = int(round(img.shape[0] * width_pt / img.shape[1]))
-            img = cv2.resize(img, (int(width_pt), h), interpolation=cv2.INTER_AREA)
+            img = resize_area(img, int(width_pt), h)
         return img
 
 

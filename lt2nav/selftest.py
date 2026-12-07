@@ -1,8 +1,7 @@
 """Smoke test for packaged builds:  <app> --selftest   (prints SELFTEST OK and exits 0 on success).
 
-Checks the parts a broken bundle usually lacks: torch + torchvision run the network, the maze data loads, the OS
-backend imports, the Qt overlay paints (offscreen). With a model file present (or LT2_SELFTEST_DOWNLOAD=1) it
-also loads the real, checksum-verified model.
+Checks the parts a broken bundle usually lacks: ONNX Runtime runs the real network (checksum-verified; downloaded
+first with LT2_SELFTEST_DOWNLOAD=1), the maze data loads, the OS backend imports, the Qt overlay paints (offscreen).
 """
 import os
 import sys
@@ -12,32 +11,43 @@ import time
 def run():
     t0 = time.time()
     import numpy as np
-    import torch
-    from .model import PoseNet, preprocess_bgr
+    import onnxruntime
     from .engine import to_canonical
-    from .modelstore import MODELS, DEFAULT_MODEL, find, ensure, load_checkpoint
+    from .modelstore import DEFAULT_MODEL, find
+    from .netio import load_net, preprocess
     from .cells import load_cells
     from .world import parts
     from .bev import FloorMap
-    from .paths import RES, USER, FROZEN
+    from .paths import FROZEN
 
-    print(f"frozen={FROZEN} res={RES} user={USER} torch={torch.__version__}", flush=True)
+    print(f"frozen={FROZEN} onnxruntime={onnxruntime.__version__}", flush=True)
     frame = np.full((720, 1280, 3), 40, np.uint8)
-    x = preprocess_bgr(to_canonical(frame))
     p = find(DEFAULT_MODEL)
-    if p is None and os.environ.get("LT2_SELFTEST_DOWNLOAD") == "1":
-        p = ensure(DEFAULT_MODEL)
+    if (p is None or p.suffix != ".onnx") and os.environ.get("LT2_SELFTEST_DOWNLOAD") == "1":
+        from .modelstore import download
+        p = download(DEFAULT_MODEL)
     if p is not None:
-        sd, n, arch = load_checkpoint(p)
-        net = PoseNet(n, pretrained=False, arch=arch)
-        net.load_state_dict(sd, strict=False)
-        print("model:", p.name, "verified", flush=True)
+        net = load_net(p)
+        o = net(preprocess(to_canonical(frame)))
+        assert o["cell"].shape[-1] > 1000 and o["bev"].shape[-1] > 8
+        print("model:", p.name, "verified, ran on", ",".join(getattr(net, "providers", [])), flush=True)
+        # The whole pipeline (tracker, router, minimap drawing, PNG), so a bundle missing a module fails here.
+        from .engine import NavEngine
+        from .imgops import png_bytes
+        from .minimap import MiniMap
+        from .world import ENTRANCE
+        eng = NavEngine(p, dest="fineart")
+        rng = np.random.default_rng(0)
+        for i in range(4):
+            st = eng.step(rng.integers(0, 255, (720, 1280, 3), np.uint8), t=i * 0.1,
+                          keys={"thr": 0.0, "steer": 0.0, "t": i * 0.1})
+        route = eng.router.route(np.array(ENTRANCE, float), 1, "fineart")
+        img = MiniMap(eng.router).render(route=route, cam=np.array(ENTRANCE, float), yaw=0.3, dest="fineart")
+        assert png_bytes(img)[:4] == b"\x89PNG" and route is not None and len(route) > 10
+        print(f"pipeline: {len(st)} state keys, route {len(route)} points, minimap {img.shape[1]}x{img.shape[0]}",
+              flush=True)
     else:
-        net = PoseNet(8229, pretrained=False)
-        print("model: none available, random weights", flush=True)
-    with torch.no_grad():
-        o = net.eval()(x)
-    assert o["cell"].shape[-1] > 1000 and "bev" in o
+        print("model: none available (set LT2_SELFTEST_DOWNLOAD=1 to test the network)", flush=True)
     key, centers = load_cells()
     assert len(centers) > 1000
     assert len(parts()) > 100

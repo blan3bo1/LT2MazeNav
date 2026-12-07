@@ -16,6 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..imgops import resize_area
+
 NAME = "Linux"
 _home = Path.home()
 # Where Sober may keep the Roblox client logs (best guess; if none exist the "inside LT2?" check is skipped)
@@ -116,7 +118,6 @@ class Grabber:
         self._sct = None
 
     def grab(self, win):
-        import cv2
         x, y, w, h = win["bounds"]
         img = None
         try:
@@ -138,7 +139,7 @@ class Grabber:
                 return None
         if img.shape[1] > self.MAX_W:
             s = self.MAX_W / img.shape[1]
-            img = cv2.resize(img, (self.MAX_W, int(round(img.shape[0] * s))), interpolation=cv2.INTER_AREA)
+            img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
         return np.ascontiguousarray(img)
 
 

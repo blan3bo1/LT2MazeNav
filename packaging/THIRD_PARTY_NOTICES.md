@@ -6,12 +6,9 @@ its own license; the full license texts are at the links below.
 | Component | License | Source |
 |---|---|---|
 | Python | PSF License | https://www.python.org/ |
-| PyTorch, torchvision | BSD-3-Clause | https://github.com/pytorch/pytorch |
+| ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime |
 | NumPy | BSD-3-Clause | https://numpy.org/ |
 | SciPy | BSD-3-Clause | https://scipy.org/ |
-| OpenCV (opencv-python-headless) | Apache-2.0 | https://github.com/opencv/opencv-python |
-| Pillow | MIT-CMU | https://python-pillow.org/ |
-| safetensors | Apache-2.0 | https://github.com/huggingface/safetensors |
 | certifi | MPL-2.0 | https://github.com/certifi/python-certifi |
 | mss | MIT | https://github.com/BoboTiG/python-mss |
 | Qt 6 / PySide6 (Windows, Linux) | LGPL-3.0 | https://www.qt.io/ , https://code.qt.io/ |

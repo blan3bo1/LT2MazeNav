@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..imgops import resize_area
+
 NAME = "Windows"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -112,7 +114,6 @@ class Grabber:
         self._sct = None          # mss is per-thread: created on first grab in the capture thread
 
     def grab(self, win):
-        import cv2
         import mss
         if self._sct is None:
             self._sct = mss.mss()
@@ -124,7 +125,7 @@ class Grabber:
         img = np.asarray(shot)[:, :, :3]
         if img.shape[1] > self.MAX_W:
             s = self.MAX_W / img.shape[1]
-            img = cv2.resize(img, (self.MAX_W, int(round(img.shape[0] * s))), interpolation=cv2.INTER_AREA)
+            img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
         return np.ascontiguousarray(img)
 
 

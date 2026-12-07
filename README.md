@@ -20,7 +20,7 @@ the model file from this repo's releases. Not affiliated with Roblox Corporation
 ## Run the overlay (from source)
 
 ```bash
-python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
+python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once (training / export: requirements-dev.txt)
 .venv/bin/python -m lt2nav --dest fineart      # or --dest cavern / --dest entrance
 ```
 
@@ -38,10 +38,11 @@ the OS-specific capture / keyboard code is in `lt2nav/backends/` (`mac.py`, `win
   log (places 13822889 and 581154537) to know when you've joined (`lt2nav/gamestate.py`).
 
 **Models.** The networks are listed in `lt2nav/modelstore.py` (`MODELS`), each pinned to the SHA-256 of its release
-file: float16 safetensors made by `tools/export_model.py` (safetensors can't run code when loaded, unlike a `.pt`
-pickle). A source checkout also accepts the training checkpoints (`models/bev_v2.pt`, loaded with
-`weights_only=True`); packaged builds only take verified safetensors, which they download on first launch from the
-`models-1` release. Menu > Model switches network; the choice is saved in `models/active.txt` (per-user folder in
+file. The app runs them with ONNX Runtime (`lt2nav/netio.py`): `tools/export_model.py` turns a training checkpoint
+into float16 safetensors, `tools/export_onnx.py` turns that into an ONNX graph with float16 weights (both formats
+are plain data: loading them can't run code, unlike a `.pt` pickle). Packaged builds only take the verified ONNX
+files, which they download on first launch from the `models-2` release; a source checkout with PyTorch installed
+(`requirements-dev.txt`) also runs the safetensors / `.pt` files. Menu > Model switches network; the choice is saved in `models/active.txt` (per-user folder in
 packaged builds). With `--debug`, `echo model:v3 > logs/cmd.txt` does the same.
 
 **Where files go.** Read-only data comes from the checkout / app bundle; caches, downloaded models and logs go to a
@@ -56,8 +57,9 @@ Downloads are this repo's GitHub releases.
    archives with SHA-256 checksums and keyless Sigstore signatures.
 2. `tools/release.sh v0.1.0` downloads those and creates a **draft** release with
    `SHA256SUMS.txt` and the notes from `packaging/RELEASE_NOTES.md`. Review it, then publish.
-3. New model: `tools/export_model.py models/<name>.pt`, pin the printed hash in `lt2nav/modelstore.py`, bump the
-   `models-N` tag in `DOWNLOAD_BASE`, then `tools/release.sh models-N`.
+3. New model: `tools/export_model.py models/<name>.pt`, then `tools/export_onnx.py models/<name>.f16.safetensors`;
+   pin both printed hashes in `lt2nav/modelstore.py`, bump the `models-N` tag in `DOWNLOAD_BASE`, then
+   `tools/release.sh models-N` (publish it before tagging the app: the CI self-tests download it).
 
 No paid signing: the macOS app is ad-hoc signed (users click "Open Anyway" once) and the Windows exe is unsigned
 (SmartScreen "Run anyway"); the release notes walk users through both.
