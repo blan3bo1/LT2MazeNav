@@ -3,12 +3,21 @@ AR navigation arrows for the Lumber Tycoon 2 Tropics cave maze, with an optional
 > [!WARNING]
 > **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
 > the Windows and Linux versions build and pass automated checks but haven't been tried against the real game yet.
+> In particular, reading your position from Roblox's debug stats (new in 0.3) has only been tested on macOS: on
+> Windows and Linux it may not work just yet. If it doesn't, the app falls back to its picture-based tracking.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
 ## What's new in 0.3
 
+- **Exact position from Roblox's debug stats.** Roblox's built-in stats panel (Shift+F3, "Streaming" page) shows
+  your character's exact world position. The app reads it off the screen and uses it instead of guessing the
+  position from the picture: no more wobbling arrows, wrong places or "Localizing…" while the panel is up. The app
+  opens it for you (Shift+F3, then Shift+1 until the coordinates show) when Roblox is the active window; turn that
+  off under Display if you'd rather open it yourself. On a Mac keyboard where the top row is media keys, opening
+  it by hand is **fn+Shift+F3**. Nothing is read from the game's memory: it's the same screen capture as before.
+  **Only tested on macOS so far.**
 - **Click to navigate.** Click the minimap to open the big map, then click any drivable spot to set a waypoint
   (or a dot to pick a destination). Clear it from the map or the menu.
 - **Turn-by-turn directions** above the minimap ("Turn left · 60 studs"), announced at junctions.

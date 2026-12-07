@@ -6,9 +6,17 @@ using whichever maze door is open today, or to any spot you click on the map. A 
 turn-by-turn directions and a minimap, and an optional **autopilot** drives the car along the route.
 No game memory is read: everything comes from the picture on screen.
 
+**Exact position.** Roblox's built-in debug stats (Shift+F3, "Streaming" page; **fn+Shift+F3** on a Mac whose top
+row is media keys) show your character's world position. When they're on screen, the app reads the position from
+them (`lt2nav/statspanel.py`) instead of estimating it from the picture, and it opens them itself (Shift+F3, then
+Shift+1 until the coordinates page) while Roblox is the active window; turn that off under Display. Without them it
+falls back to the picture-based tracking below. Tested on macOS only so far.
+
 > [!WARNING]
 > **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
 > the Windows and Linux versions build and pass automated checks but haven't been tried against the real game yet.
+> In particular, reading your position from Roblox's debug stats (new in 0.3) has only been tested on macOS: on
+> Windows and Linux it may not work just yet. If it doesn't, the app falls back to its picture-based tracking.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
