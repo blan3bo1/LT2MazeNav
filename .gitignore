@@ -1,0 +1,19 @@
+# environment
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# big / regenerable artefacts (kept locally, not in git)
+logs/
+out/
+data/renders_*/
+data/drives/
+data/cache/
+data/samples_*.json
+data/ping.json
+models/*.pt
+models/active.txt
+build/
+dist/
+*.f16.safetensors

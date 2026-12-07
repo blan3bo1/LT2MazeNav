@@ -1,0 +1,108 @@
+# Builds the standalone app for macOS (Apple silicon), Windows and Linux, runs each build's self-test, and
+# uploads the archives with SHA-256 checksums and Sigstore signatures as workflow artifacts.
+# Publishing to the public download page is a separate, manual step: tools/release.sh <tag>.
+#
+# Runs on version tags (git tag v0.1.0 && git push origin v0.1.0) or by hand (Actions tab > build > Run).
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write          # keyless Sigstore signing of the archives (no secrets stored)
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest          # Apple silicon
+            target: macOS-arm64
+          - os: windows-2022
+            target: Windows-x64
+          - os: ubuntu-22.04
+            target: Linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      LT2_USER_DIR: ${{ github.workspace }}/_user
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "LT2_VERSION=$v" >> "$GITHUB_ENV"
+          echo "ARCHIVE=LT2MazeNav-$v-${{ matrix.target }}" >> "$GITHUB_ENV"
+
+      - name: Linux libraries for Qt
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0
+
+      - name: CPU-only torch (Windows / Linux)
+        if: runner.os != 'macOS'
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0 torchvision==0.29.2
+
+      - name: Dependencies
+        run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+
+      - name: Self-test from source
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LT2_SELFTEST_QT: ${{ runner.os != 'macOS' && '1' || '0' }}   # the Mac app is Cocoa, no Qt
+        run: python -m lt2nav --selftest
+
+      - name: Build
+        run: pyinstaller --noconfirm --log-level WARN packaging/lt2nav.spec
+
+      - name: Self-test the build
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LT2_SELFTEST_QT: ${{ runner.os != 'macOS' && '1' || '0' }}   # the Mac app is Cocoa, no Qt
+        run: |
+          case "$RUNNER_OS" in
+            macOS)   exe="dist/LT2 Maze Nav.app/Contents/MacOS/LT2MazeNav" ;;
+            Windows) exe="dist/LT2MazeNav/LT2MazeNav.exe" ;;
+            *)       exe="dist/LT2MazeNav/LT2MazeNav" ;;
+          esac
+          set +e; "$exe" --selftest; rc=$?; set -e
+          log="$LT2_USER_DIR/logs/lt2nav.log"      # where a windowed build writes when it has no console
+          if [[ -f "$log" ]]; then cat "$log"; fi
+          exit $rc
+
+      - name: Archive
+        run: |
+          mkdir -p out
+          case "$RUNNER_OS" in
+            macOS)   ditto -c -k --sequesterRsrc --keepParent "dist/LT2 Maze Nav.app" "out/$ARCHIVE.zip" ;;
+            Windows) (cd dist && 7z a -tzip -mx=7 "../out/$ARCHIVE.zip" LT2MazeNav >/dev/null) ;;
+            *)       tar -C dist -czf "out/$ARCHIVE.tar.gz" LT2MazeNav ;;
+          esac
+          cd out && for f in *; do sha256sum "$f" > "$f.sha256" 2>/dev/null || shasum -a 256 "$f" > "$f.sha256"; done
+          ls -la
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign (Sigstore, keyless)
+        run: |
+          cd out
+          for f in *.zip *.tar.gz; do [[ -e "$f" ]] && cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null; done
+          ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: out/*
+          retention-days: 14
