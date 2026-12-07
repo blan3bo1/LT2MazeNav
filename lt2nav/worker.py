@@ -19,6 +19,27 @@ from .world import DESTINATIONS
 SAVE_EVERY = int(os.environ.get("LT2_SAVE_EVERY", "15"))
 
 
+def shutdown_and_exit(worker=None, code=0):
+    """Quit without the normal interpreter teardown.
+
+    The capture / worker / torch threads keep running while Python and C++ static objects are destroyed on a
+    normal exit, and torch aborts ("mutex lock failed") when a thread touches one that is already gone. So: let
+    go of the autopilot's keys, flush the logs, and leave with os._exit, which skips that teardown."""
+    import sys
+    try:
+        if worker is not None:
+            worker.paused = True
+            worker.autopilot.shutdown()          # releases any key the autopilot is holding
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f and f.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    os._exit(code)
+
+
 class Worker(threading.Thread):
     def __init__(self, backend, dest, door, fps, debug=False):
         super().__init__(daemon=True)
@@ -150,7 +171,11 @@ class Worker(threading.Thread):
             self.message = "Waiting for Lumber Tycoon 2…"
             return
         if kind == "nocap":
-            self.message = "Can't capture the Roblox window" + (" (Screen Recording permission?)" if self.be.NAME == "macOS" else "")
+            if self.be.NAME == "macOS" and not self.be.capture_allowed():
+                self.message = ("Allow Screen Recording for LT2 Maze Nav in System Settings > Privacy & Security, "
+                                "then quit and reopen it")
+            else:
+                self.message = "Can't capture the Roblox window"
             return
         cmdf = LOGS / "cmd.txt"          # --debug: commands from a file (testing without the menu)
         if self.debug and cmdf.exists():

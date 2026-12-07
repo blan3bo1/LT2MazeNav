@@ -16,6 +16,8 @@ datas = [
     (str(ROOT / "data" / "cells.npz"), "data"),
     (str(ROOT / "data" / "floormap.npz"), "data"),
     (str(ROOT / "models" / "motion.npz"), "models"),
+    (str(ROOT / "LICENSE"), "."),
+    (str(ROOT / "packaging" / "THIRD_PARTY_NOTICES.md"), "."),
 ]
 if mac:
     hidden = ["lt2nav.backends.mac", "lt2nav.overlay_app"]

@@ -24,7 +24,7 @@ from Foundation import NSObject, NSTimer, NSMakeRect, NSMakePoint, NSData
 
 from .backends import mac as backend
 from .paths import LOGS
-from .worker import Worker
+from .worker import Worker, shutdown_and_exit
 from .world import DESTINATIONS
 
 
@@ -130,6 +130,11 @@ class AppDelegate(NSObject):
         self = objc.super(AppDelegate, self).init()
         self.args = args
         return self
+
+    def applicationShouldTerminate_(self, _):
+        """Every quit path (menu, Cmd-Q, logout) ends here: exit without the teardown that crashes torch."""
+        shutdown_and_exit(getattr(self, "worker", None))
+        return 1   # NSTerminateNow (not reached)
 
     def applicationDidFinishLaunching_(self, _):
         a = self.args

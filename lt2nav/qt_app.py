@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QPushBut
 from .backends import current
 from .modelstore import MODELS, active_model
 from .paths import LOGS
-from .worker import Worker
+from .worker import Worker, shutdown_and_exit
 from .world import DESTINATIONS
 
 TAKEOVER_KEYS = ("w", "a", "s", "d", "up", "down", "left", "right", "space")
@@ -285,10 +285,7 @@ class App:
         self.ap_action.setChecked(ap.enabled)
 
     def quit(self):
-        try:
-            self.worker.autopilot.shutdown()
-        finally:
-            QApplication.quit()
+        shutdown_and_exit(self.worker)
 
     def tick(self):
         w, ov = self.worker, self.overlay
@@ -342,8 +339,10 @@ def main():
     if problem:
         QMessageBox.critical(None, "LT2 Maze Nav", problem)
         return 1
-    app = App(args)  # noqa: F841  (keeps the objects alive)
-    return qapp.exec()
+    app = App(args)
+    qapp.aboutToQuit.connect(lambda: shutdown_and_exit(app.worker))   # session end / other quit paths
+    code = qapp.exec()
+    shutdown_and_exit(app.worker, code)
 
 
 if __name__ == "__main__":

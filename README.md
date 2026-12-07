@@ -167,3 +167,8 @@ Door slot 5 has no cavern route in the map data (Blockade5 is missing); Fine Art
   makes the drawn pose worse (`NavEngine(use_vo=True)`; off by default).
 - The remaining error is mostly *along* the corridor (median ~6 studs vs ~2 across): turn arrows can appear a
   little early or late. Tracker motion-model settings (`tools/eval_engine.py --trk kappa=6` etc.) don't change it.
+
+## License
+
+MIT (see `LICENSE`). The packaged apps also contain third-party libraries under their own licenses: see
+`packaging/THIRD_PARTY_NOTICES.md`.

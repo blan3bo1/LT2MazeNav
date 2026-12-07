@@ -36,11 +36,31 @@ def find_roblox():
             "content": (b["X"], b["Y"] + tb, b["Width"], b["Height"] - tb), "tb": tb}
 
 
+_asked = False
+
+
+def capture_allowed():
+    """Screen Recording permission. Without it every capture attempt makes macOS show its permission prompt again,
+    so: ask once per launch, and don't capture until the user has allowed it (macOS applies it after a relaunch)."""
+    global _asked
+    try:
+        if Quartz.CGPreflightScreenCaptureAccess():
+            return True
+        if not _asked:
+            _asked = True
+            Quartz.CGRequestScreenCaptureAccess()
+        return False
+    except AttributeError:          # macOS < 10.15: no such permission
+        return True
+
+
 class Grabber:
     def __init__(self):
         self.g = WindowGrabber()
 
     def grab(self, win):
+        if not capture_allowed():
+            return None
         return self.g.grab(win["handle"], win["bounds"][2])
 
 
