@@ -40,7 +40,9 @@ else
   NOTES="$(sed "s/{{VERSION}}/${TAG#v}/g" packaging/RELEASE_NOTES.md)"
 fi
 
-(cd "$OUT" && for f in *.zip *.tar.gz *.safetensors; do [[ -e "$f" ]] && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"); done) > "$OUT/SHA256SUMS.txt"
+(cd "$OUT" && for f in *.zip *.tar.gz *.safetensors; do
+   if [[ -e "$f" ]]; then sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; fi
+ done) > "$OUT/SHA256SUMS.txt"
 rm -f "$OUT"/*.sha256
 echo "== files"; ls -la "$OUT"; cat "$OUT/SHA256SUMS.txt"
 
