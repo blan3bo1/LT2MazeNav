@@ -22,7 +22,7 @@ if mac:
     hidden = ["lt2nav.backends.mac", "lt2nav.overlay_app"]
     excludes = ["PySide6", "shiboken6", "lt2nav.qt_app", "lt2nav.backends.win", "lt2nav.backends.x11"]
 elif win:
-    hidden = ["lt2nav.backends.win", "lt2nav.qt_app"]
+    hidden = ["lt2nav.backends.win", "lt2nav.qt_app", "windows_capture"]
     excludes = ["objc", "AppKit", "Quartz", "lt2nav.overlay_app", "lt2nav.backends.mac", "lt2nav.backends.x11"]
 else:
     hidden = ["lt2nav.backends.x11", "lt2nav.qt_app", "Xlib.ext.xtest"]

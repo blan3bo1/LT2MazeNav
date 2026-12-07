@@ -145,7 +145,7 @@ class Grabber:
 
 # ------------------------------------------------------------------------------------------------ keys
 KEYSYMS = {"w": ("w",), "a": ("a",), "s": ("s",), "d": ("d",), "up": ("Up",), "down": ("Down",), "left": ("Left",),
-           "right": ("Right",), "space": ("space",), "f8": ("F8",), "i": ("i",)}
+           "right": ("Right",), "space": ("space",), "f8": ("F8",), "i": ("i",), "esc": ("Escape",)}
 DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right")}
 
 

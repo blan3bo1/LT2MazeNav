@@ -13,3 +13,5 @@ pyobjc-framework-Quartz==13.1 ; sys_platform == "darwin"
 pyobjc-framework-CoreMedia==13.1 ; sys_platform == "darwin"
 pyobjc-framework-ScreenCaptureKit==13.1 ; sys_platform == "darwin"
 pyobjc-framework-libdispatch==13.1 ; sys_platform == "darwin"
+# Windows: window-only capture (Windows Graphics Capture). Install it WITHOUT its dependencies, which pull in
+# OpenCV just for saving screenshots (unused here):  pip install --no-deps windows-capture==2.0.1

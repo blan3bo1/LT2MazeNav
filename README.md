@@ -2,7 +2,8 @@
 
 AR navigation arrows over the Roblox **Lumber Tycoon 2** window (macOS, Windows, Linux/X11), guiding you through
 the Tropics cave maze to the **Cavecrawler Cavern**, the **Fine Arts Shop**, or back out to the **maze entrance**,
-using whichever maze door is open today. An optional **autopilot** drives the car along the route.
+using whichever maze door is open today, or to any spot you click on the map. A sat-nav style HUD shows
+turn-by-turn directions and a minimap, and an optional **autopilot** drives the car along the route.
 No game memory is read: everything comes from the picture on screen.
 
 > [!WARNING]
@@ -21,6 +22,7 @@ the model file from this repo's releases. Not affiliated with Roblox Corporation
 
 ```bash
 python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once (training / export: requirements-dev.txt)
+.venv/bin/pip install --no-deps windows-capture==2.0.1                    # Windows only
 .venv/bin/python -m lt2nav --dest fineart      # or --dest cavern / --dest entrance
 ```
 
@@ -28,10 +30,21 @@ python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt     # once
 Windows / Linux (`lt2nav/qt_app.py`; `LT2_UI=qt` runs it on macOS too, for testing). Both share `lt2nav/worker.py`;
 the OS-specific capture / keyboard code is in `lt2nav/backends/` (`mac.py`, `win.py`, `x11.py`).
 
-- The menu (menu bar item **LT2 Nav** on macOS, tray icon elsewhere) switches the destination, turns the autopilot
-  on/off, toggles the minimap, pauses, or quits.
-- The overlay only shows while Roblox is the front app. It is click-through, and on Windows it is excluded from
-  screen capture so it never ends up in the frames the network sees.
+- The menu (menu bar item **LT2 Nav** on macOS, tray icon elsewhere) switches the destination, opens the map,
+  turns the autopilot on/off, sets display options, pauses, or quits.
+- **HUD** (`lt2nav/hud.py`, drawn by both front ends): turn-by-turn box ("Turn left · 60 studs",
+  `lt2nav/directions.py`, announced only where there's a choice of way), minimap with zoom buttons (heading-up, or
+  the whole maze north-up), and a big map (click the minimap) where clicking a spot sets a waypoint and clicking a
+  dot picks a destination. Arrows, minimap and directions can each be turned off (Display menu); settings are kept
+  in `settings.json` in the per-user folder.
+- The overlay only shows while Roblox is the front app. The arrows are click-through; the HUD window takes clicks
+  without taking focus from Roblox (a non-activating panel on macOS, `WS_EX_NOACTIVATE` on Windows, no input focus
+  on X11), so the game keeps the keyboard.
+- **Screen sharing / streams.** The overlay is visible to Discord / OBS by default (Display > Visible in screen
+  sharing). The app's own capture reads only the Roblox window's picture (Quartz on macOS, Windows Graphics Capture
+  via `windows-capture` on Windows, XGetImage of the window on Linux), so the overlay never ends up in the frames
+  the network sees. Turning visibility off hides the overlay from all capture (on Windows this also switches the
+  app back to a screen copy with the overlay excluded).
 - `--door N` overrides today's door slot (0-7) if the in-game schedule ever differs.
 - First launch: macOS may need **Screen Recording** permission for the terminal/Python.
 - Outside an LT2 server (menus, other games) it shows "Waiting for Lumber Tycoon 2…": it reads the Roblox client

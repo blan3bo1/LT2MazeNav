@@ -1,54 +1,68 @@
-"""Small top-down map of the maze (route, car, destination) for the HUD corner."""
-import math
+"""Top-down picture of the maze for the HUD maps (minimap and the big map): drivable floor on transparency.
+
+One image for the whole area, made once from the navigation graph. The HUD draws it rotated, scaled and cropped
+(lt2nav/hud.py); routes and markers are drawn on top as vector shapes.
+"""
 import numpy as np
 
-from .imgops import dilate2, fill_circle, fill_triangle, polyline
+from .imgops import dilate2
 
-from .world import DESTINATIONS, ENTRANCE
+X0, X1, Z0, Z1 = 2900.0, 5460.0, -60.0, 1300.0     # area covered: x east, z south (studs)
+SCALE = 1.0                                           # image pixels per stud
 
-X0, X1, Z0, Z1 = 2900.0, 5460.0, -60.0, 1300.0
 
-
-class MiniMap:
-    def __init__(self, router, scale=0.12, level_split=-90.0):
-        self.s = scale
-        self.W = int((X1 - X0) * scale)
-        self.H = int((Z1 - Z0) * scale)
-        base = np.zeros((self.H, self.W, 4), np.uint8)
-        xyz = router.xyz
-        for lvl, col in ((xyz[:, 1] > level_split, (90, 90, 90, 170)), (xyz[:, 1] <= level_split, (150, 140, 120, 255))):
-            u, v = self.uv(xyz[lvl])
-            ok = (u >= 0) & (u < self.W) & (v >= 0) & (v < self.H)
-            base[v[ok], u[ok]] = col
-        base = dilate2(base)
-        bg = np.zeros_like(base); bg[..., 3] = 150
-        a = base[..., 3:4] / 255.0
-        self.base = (base * a + bg * (1 - a)).astype(np.uint8)
-        self.base[..., 3] = np.maximum(base[..., 3], 150)
-
-    def uv(self, p):
-        p = np.atleast_2d(p)
-        return ((p[:, 0] - X0) * self.s).astype(int), ((p[:, 2] - Z0) * self.s).astype(int)
-
-    def render(self, route=None, cam=None, yaw=None, dest=None):
-        """BGRA image. Map north = -Z (up), east = +X (right)."""
-        img = self.base.copy()
-        if route is not None and len(route) > 1:
-            u, v = self.uv(route)
-            polyline(img, np.stack([u, v], 1), (255, 140, 25, 255), 2)
-        if dest is not None:
-            u, v = self.uv(np.array(DESTINATIONS[dest]["pos"]))
-            fill_circle(img, (int(u[0]), int(v[0])), 5, (40, 200, 255, 255))
-        u, v = self.uv(np.array(ENTRANCE))
-        fill_circle(img, (int(u[0]), int(v[0])), 3, (120, 255, 120, 255))
-        if cam is not None:
-            u, v = self.uv(cam)
-            c = np.array([u[0], v[0]], float)
-            if yaw is not None:
-                f = np.array([-math.sin(yaw), -math.cos(yaw)])  # look dir in (x, z)
-                l = np.array([-f[1], f[0]])
-                tri = np.array([c + f * 8, c - f * 4 + l * 5, c - f * 4 - l * 5]).astype(np.int32)
-                fill_triangle(img, tri, (255, 255, 255, 255))
-            else:
-                fill_circle(img, tuple(c.astype(int)), 4, (255, 255, 255, 255))
-        return img
+def base_map(router, scale=SCALE):
+    """BGRA uint8 image: pixel (u, v) shows world point (X0 + u / scale, Z0 + v / scale)."""
+    W, H = int((X1 - X0) * scale), int((Z1 - Z0) * scale)
+    xyz = router.xyz
+    drv = router.drivable()
+    ug = router.underground()
+    # draw order: the ground outside first, then cave floors from the deepest up (shallower ones end up on top)
+    key = np.where(ug, xyz[:, 1], -1e9)
+    order = np.argsort(key, kind="stable")
+    p = xyz[order]
+    u = ((p[:, 0] - X0) * scale).astype(int)
+    v = ((p[:, 2] - Z0) * scale).astype(int)
+    ok = (u >= 0) & (u < W) & (v >= 0) & (v < H)
+    u, v, p, d = u[ok], v[ok], p[ok], drv[order][ok]
+    surface = ~ug[order][ok]
+    # cave floors: light grey, a little darker the deeper they are; the ground outside: dim green-grey
+    depth = np.clip((-60.0 - p[:, 1]) / 170.0, 0, 1)
+    shade = (200 - 45 * depth).astype(np.uint8)
+    col = np.empty((len(p), 4), np.uint8)
+    col[:, 0] = shade + 6
+    col[:, 1] = shade + 2
+    col[:, 2] = shade
+    col[:, 3] = 255
+    col[surface] = (84, 96, 88, 255)
+    col[~d & ~surface] = (128, 124, 120, 255)          # too tight for the car: darker
+    img = np.zeros((H, W, 4), np.uint8)
+    # the ground above the cave would hide its walls: only draw the ground away from the cave's footprint
+    from scipy.ndimage import binary_dilation, binary_fill_holes
+    cave = np.zeros((H, W), bool)
+    cave[v[~surface], u[~surface]] = True
+    under = binary_fill_holes(binary_dilation(cave, iterations=int(14 * scale)))   # incl. walls inside the maze
+    keep = ~surface | ~under[v, u]
+    img[v[keep], u[keep]] = col[keep]                   # later (shallower) floors overwrite deeper ones
+    # which nodes the map shows: clicks on the map pick only those (Router.node_at_map_point)
+    shown = np.zeros(len(xyz), bool)
+    shown[order[np.flatnonzero(ok)[keep]]] = True
+    router.map_shown = shown
+    if scale > 0.75:                                    # fill the gaps between 2-stud voxels
+        filled = dilate2(img)
+        img = np.where(img[..., 3:4] > 0, img, filled)
+    # dark outline along the walls
+    a = img[..., 3] > 0
+    near = dilate2(dilate2(a.astype(np.uint8))).astype(bool)
+    edge = near & ~a
+    img[edge] = (38, 34, 30, 255)
+    # soften the 2-stud voxel staircase along walls (the maps are drawn magnified)
+    from scipy.ndimage import gaussian_filter
+    f = img.astype(np.float32)
+    al = gaussian_filter(f[..., 3], 0.6)
+    prem = np.stack([gaussian_filter(f[..., c] * f[..., 3] / 255.0, 0.6) for c in range(3)], -1)
+    out = np.zeros_like(img)
+    nz = al > 0.5
+    out[..., :3][nz] = np.clip(prem[nz] / (al[nz, None] / 255.0), 0, 255).astype(np.uint8)
+    out[..., 3] = np.clip(al, 0, 255).astype(np.uint8)
+    return out

@@ -3,8 +3,10 @@
   python -m lt2nav.qt_app [--dest fineart|cavern|entrance] [--door N] [--fps 15] [--debug]
 
 Same behaviour as the macOS app (overlay_app.py): a transparent, click-through, always-on-top window follows
-the Roblox game area; a tray icon menu picks the destination, model, autopilot, minimap, pause, quit; F8 toggles
-the autopilot and pressing a driving key yourself takes over. The shared work happens in worker.Worker.
+the Roblox game area and draws the AR arrows; a second small window draws the HUD (turn-by-turn box, minimap, big
+map; lt2nav/hud.py) and takes clicks without ever taking focus from Roblox. A tray icon menu picks the destination,
+model, autopilot, display options, pause, quit; F8 toggles the autopilot and pressing a driving key yourself takes
+over. The shared work happens in worker.Worker.
 """
 import argparse
 import sys
@@ -19,10 +21,12 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontMetricsF, 
 from PySide6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .backends import current
+from .hud import Hud
 from .modelstore import MODELS, active_model
+from .settings import Settings
 from .paths import LOGS
 from .worker import Worker, shutdown_and_exit
-from .world import DESTINATIONS
+from .world import DESTINATIONS, WAYPOINT
 
 TAKEOVER_KEYS = ("w", "a", "s", "d", "up", "down", "left", "right", "space")
 
@@ -48,7 +52,7 @@ class KeyWatcher(threading.Thread):
             time.sleep(0.02)
             try:
                 now = time.time()
-                for name in ("f8",) + TAKEOVER_KEYS:
+                for name in ("f8", "esc") + TAKEOVER_KEYS:
                     d = self.be.key_down(name)
                     if d and not prev.get(name):
                         own = False
@@ -77,18 +81,17 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.worker, self.be = worker, backend
         self.state = None
-        self.show_minimap = True
+        self.show_arrows = True
         self.fade = 0.0
         self.autopilot_status = ""
         self.debug_text = ""
-        self.mini_png = None
-        self.mini_img = None
         self._native_done = False
+        self._capture_visible = None
         self.rect_native = None
 
-    def place(self, rect):
+    def place(self, rect, capture_visible):
         """rect: game area in the backend's native pixels."""
-        if rect == self.rect_native and self.isVisible():
+        if rect == self.rect_native and self.isVisible() and capture_visible == self._capture_visible:
             return
         self.rect_native = rect
         if not self.isVisible():
@@ -96,19 +99,16 @@ class Overlay(QWidget):
         if sys.platform == "win32":
             if not self._native_done:
                 self.be.make_click_through(int(self.winId()))
-                if not self.be.exclude_from_capture(int(self.winId())):
-                    print("warning: couldn't exclude the overlay from screen capture (Windows 10 2004+ needed)", flush=True)
                 self._native_done = True
+            if capture_visible != self._capture_visible:
+                if not self.be.set_capture_visible(int(self.winId()), capture_visible) and not capture_visible:
+                    print("warning: couldn't exclude the overlay from screen capture (Windows 10 2004+ needed)", flush=True)
             self.be.place_window(int(self.winId()), rect)
         else:
             dpr = 1.0 if getattr(self.be, "LOGICAL_COORDS", False) else (self.devicePixelRatioF() or 1.0)
             x, y, w, h = (int(round(v / dpr)) for v in rect)
             self.setGeometry(x, y, w, h)
-
-    def set_mini(self, png):
-        if png is not None and png is not self.mini_png:
-            self.mini_png = png
-            self.mini_img = QImage.fromData(png, "PNG")
+        self._capture_visible = capture_visible
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -119,7 +119,7 @@ class Overlay(QWidget):
         W, H = self.width(), self.height()
         st = self.state
         self.fade = min(1.0, self.fade + 0.12) if st is not None and st.get("shapes") else 0.0
-        if st is not None:
+        if st is not None and self.show_arrows:
             # shapes come in native pixels of the game area: map them onto this widget
             nw = self.rect_native[2] if self.rect_native else W
             k = W / max(1.0, nw)
@@ -148,13 +148,6 @@ class Overlay(QWidget):
                 p.drawEllipse(QPointF(tx, ty), 11 / k, 11 / k)
             p.restore()
         self.draw_hud(p, W, H, st)
-        if self.show_minimap and self.mini_img is not None and not self.mini_img.isNull() and st is not None \
-                and st.get("inside", 0) >= 0.5:
-            iw, ih = self.mini_img.width(), self.mini_img.height()
-            k = min(1.0, (W * 0.28) / iw)
-            p.setOpacity(0.92)
-            p.drawImage(QRectF(W - iw * k - 12, H - ih * k - 12, iw * k, ih * k), self.mini_img)
-            p.setOpacity(1.0)
         p.end()
 
     def draw_hud(self, p, W, H, st):
@@ -182,6 +175,159 @@ class Overlay(QWidget):
             y += th
 
 
+# --------------------------------------------------------------------------------------------- HUD painting
+_fonts = {}
+
+
+def _font(size, bold):
+    key = (round(size * 2), bold)
+    if key not in _fonts:
+        f = QFont()
+        f.setPixelSize(max(1, int(round(size * 1.08))))
+        f.setBold(bold)
+        _fonts[key] = (f, QFontMetricsF(f))
+    return _fonts[key]
+
+
+def paint_cmds(p, cmds, images):
+    """Paint lt2nav.hud drawing commands with a QPainter (already translated to overlay coordinates)."""
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtGui import QBrush, QTransform
+    clips = 0
+    for c in cmds:
+        op = c[0]
+        if op == "rect":
+            _, x, y, w, h, r, fill, stroke, sw = c
+            p.setBrush(QBrush(qcolor(fill)) if fill else _Qt.NoBrush)
+            p.setPen(QPen(qcolor(stroke), sw) if stroke else _Qt.NoPen)
+            p.drawRoundedRect(QRectF(x, y, w, h), r, r)
+        elif op == "clip":
+            _, x, y, w, h, r = c
+            p.save(); clips += 1
+            path = QPainterPath(); path.addRoundedRect(QRectF(x, y, w, h), r, r)
+            p.setClipPath(path, _Qt.IntersectClip)
+        elif op == "unclip":
+            if clips:
+                p.restore(); clips -= 1
+        elif op == "image":
+            _, key, (u0, v0, u1, v1), m, alpha = c
+            img = images.get(key)
+            if img is None or img.isNull() or u1 <= u0 or v1 <= v0:
+                continue
+            p.save()
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            a, b, cc, d, tx, ty = m
+            p.setTransform(QTransform(a, b, cc, d, tx, ty), True)
+            p.setOpacity(alpha)
+            src = QRectF(u0, v0, u1 - u0, v1 - v0)
+            p.drawImage(src, img, src)
+            p.restore()
+        elif op == "line":
+            _, pts, col, w = c
+            pen = QPen(qcolor(col), w)
+            pen.setCapStyle(_Qt.RoundCap); pen.setJoinStyle(_Qt.RoundJoin)
+            p.setPen(pen); p.setBrush(_Qt.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(float(a), float(b)) for a, b in pts]))
+        elif op == "poly":
+            _, pts, fill, stroke, sw = c
+            p.setBrush(QBrush(qcolor(fill)) if fill else _Qt.NoBrush)
+            p.setPen(QPen(qcolor(stroke), sw) if stroke else _Qt.NoPen)
+            p.drawPolygon(QPolygonF([QPointF(float(a), float(b)) for a, b in pts]))
+        elif op == "circle":
+            _, cx, cy, r, fill, stroke, sw = c
+            p.setBrush(QBrush(qcolor(fill)) if fill else _Qt.NoBrush)
+            p.setPen(QPen(qcolor(stroke), sw) if stroke else _Qt.NoPen)
+            p.drawEllipse(QPointF(cx, cy), r, r)
+        elif op == "text":
+            _, t, x, y, size, bold, col, align = c
+            f, fm = _font(size, bold)
+            w = fm.horizontalAdvance(t)
+            x0 = x if align == "l" else x - w / 2 if align == "c" else x - w
+            p.setFont(f); p.setPen(qcolor(col))
+            p.drawText(QPointF(x0, y + fm.ascent()), t)
+    while clips:
+        p.restore(); clips -= 1
+
+
+class HudWindow(QWidget):
+    """The minimap / turn-by-turn / big map window. Clickable, but never takes focus from the game."""
+
+    def __init__(self, hud, worker, backend):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+                         | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hud, self.worker, self.be = hud, worker, backend
+        self.cmds = []
+        self.origin = (0.0, 0.0)          # this window's top-left in overlay coordinates
+        self.images = {}
+        self._img_src = {}
+        self._native_done = False
+        self._capture_visible = None
+        self.setMouseTracking(False)
+
+    def nativeEvent(self, event_type, message):
+        # Windows: a click must not activate this window (Roblox keeps keyboard focus, the autopilot keeps working)
+        if sys.platform == "win32" and event_type == b"windows_generic_MSG":
+            try:
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == self.be.WM_MOUSEACTIVATE:
+                    return True, self.be.MA_NOACTIVATE
+            except Exception:  # noqa: BLE001
+                pass
+        return False, 0
+
+    def update_images(self):
+        for k, png in self.worker.images.items():
+            if self._img_src.get(k) is not png:
+                self._img_src[k] = png
+                self.images[k] = QImage.fromData(png, "PNG")
+
+    def place(self, game_native, game_logical_w, region, capture_visible):
+        """game_native: game area (native px); region: HUD rect in overlay (logical) coordinates."""
+        gx, gy, gw, gh = game_native
+        k = gw / max(1.0, game_logical_w)          # native px per overlay unit
+        rx, ry, rw, rh = region
+        self.origin = (rx, ry)
+        if not self.isVisible():
+            self.show()
+        if sys.platform == "win32":
+            if not self._native_done:
+                self.be.make_no_activate(int(self.winId()))
+                self._native_done = True
+            if capture_visible != self._capture_visible:
+                self.be.set_capture_visible(int(self.winId()), capture_visible)
+                self._capture_visible = capture_visible
+            self.be.place_window(int(self.winId()), (gx + rx * k, gy + ry * k, rw * k, rh * k))
+        else:
+            dpr = 1.0 if getattr(self.be, "LOGICAL_COORDS", False) else (self.devicePixelRatioF() or 1.0)
+            x, y = (gx + rx * k) / dpr, (gy + ry * k) / dpr
+            self.setGeometry(int(round(x)), int(round(y)), int(round(rw * k / dpr)), int(round(rh * k / dpr)))
+        self.scale_k = self.width() / max(1.0, rw)
+
+    def mousePressEvent(self, ev):
+        if ev.button() != Qt.LeftButton:
+            return
+        k = getattr(self, "scale_k", 1.0)
+        pos = ev.position()
+        self.hud.click(self.origin[0] + pos.x() / k, self.origin[1] + pos.y() / k)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        k = getattr(self, "scale_k", 1.0)
+        p.scale(k, k)
+        p.translate(-self.origin[0], -self.origin[1])
+        paint_cmds(p, self.cmds, self.images)
+        p.end()
+
+
 def app_icon():
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
@@ -200,9 +346,14 @@ class App:
     def __init__(self, args):
         self.args = args
         self.be = current()
-        self.worker = Worker(self.be, args.dest, args.door, args.fps, debug=args.debug)
+        self.settings = Settings()
+        self.worker = Worker(self.be, args.dest, args.door, args.fps, debug=args.debug,
+                             stream_visible=self.settings["stream_visible"])
         self.worker.start()
         self.overlay = Overlay(self.worker, self.be)
+        self.overlay.show_arrows = self.settings["show_arrows"]
+        self.hud = Hud(self.worker, self.settings)
+        self.hudwin = HudWindow(self.hud, self.worker, self.be)
         self.keys = KeyWatcher(self.be, self.worker.autopilot)
         self.keys.start()
         self.menu = self.build_menu()
@@ -234,13 +385,19 @@ class App:
 
     def build_menu(self):
         m = QMenu()
-        g = QActionGroup(m)
+        m.aboutToShow.connect(self.refresh_menu)
+        self.dest_group = QActionGroup(m)
         self.dest_actions = {}
-        for k, d in DESTINATIONS.items():
+        for k, d in list(DESTINATIONS.items()) + [(WAYPOINT, {"label": "Waypoint (set on the map)"})]:
             a = QAction(d["label"], m, checkable=True)
-            a.setChecked(k == self.worker.dest)
             a.triggered.connect(lambda _=False, k=k: self.worker.set_dest(k))
-            g.addAction(a); m.addAction(a); self.dest_actions[k] = a
+            self.dest_group.addAction(a); m.addAction(a); self.dest_actions[k] = a
+        a = QAction("Open map…", m)
+        a.triggered.connect(lambda: setattr(self.hud, "big_open", True))
+        m.addAction(a)
+        self.clear_wp_action = QAction("Clear waypoint", m)
+        self.clear_wp_action.triggered.connect(self.worker.clear_waypoint)
+        m.addAction(self.clear_wp_action)
         m.addSeparator()
         a = QAction("I'm at the maze entrance (reset position)", m)
         a.triggered.connect(self.reset_entrance)
@@ -249,6 +406,20 @@ class App:
         self.ap_action.triggered.connect(lambda _=False: self.toggle_autopilot())
         m.addAction(self.ap_action)
         m.addSeparator()
+        dm = m.addMenu("Display")
+        self.display_actions = {}
+        for key, label in (("show_arrows", "Navigation arrows"), ("show_minimap", "Minimap"),
+                           ("show_directions", "Turn-by-turn directions")):
+            a = QAction(label, dm, checkable=True)
+            a.triggered.connect(lambda on, key=key: self.set_setting(key, on))
+            dm.addAction(a); self.display_actions[key] = a
+        dm.addSeparator()
+        a = QAction("Visible in screen sharing / streams", dm, checkable=True)
+        a.triggered.connect(lambda on: self.set_setting("stream_visible", on))
+        if sys.platform.startswith("linux"):
+            a.setEnabled(False)
+            a.setText("Visible in screen sharing / streams (always, on Linux)")
+        dm.addAction(a); self.display_actions["stream_visible"] = a
         mm = m.addMenu("Model")
         gm = QActionGroup(mm)
         cur = active_model()
@@ -258,10 +429,6 @@ class App:
             a.triggered.connect(lambda _=False, k=k: self.worker.set_model(k))
             gm.addAction(a); mm.addAction(a)
         m.addSeparator()
-        self.mini_action = QAction("Show minimap", m, checkable=True)
-        self.mini_action.setChecked(True)
-        self.mini_action.triggered.connect(lambda on: setattr(self.overlay, "show_minimap", on))
-        m.addAction(self.mini_action)
         self.pause_action = QAction("Pause", m, checkable=True)
         self.pause_action.triggered.connect(lambda on: setattr(self.worker, "paused", on))
         m.addAction(self.pause_action)
@@ -269,7 +436,24 @@ class App:
         q = QAction("Quit LT2 Nav", m)
         q.triggered.connect(self.quit)
         m.addAction(q)
+        self.refresh_menu()
         return m
+
+    def refresh_menu(self):
+        has_wp = WAYPOINT in DESTINATIONS
+        for k, a in self.dest_actions.items():
+            a.setChecked(k == self.worker.dest)
+        self.dest_actions[WAYPOINT].setEnabled(has_wp)
+        self.clear_wp_action.setEnabled(has_wp)
+        for key, a in self.display_actions.items():
+            a.setChecked(bool(self.settings[key]) or (key == "stream_visible" and sys.platform.startswith("linux")))
+
+    def set_setting(self, key, on):
+        self.settings[key] = bool(on)
+        if key == "show_arrows":
+            self.overlay.show_arrows = bool(on)
+        elif key == "stream_visible":
+            self.worker.set_stream_visible(on)
 
     def reset_entrance(self):
         if self.worker.engine is not None:
@@ -287,25 +471,33 @@ class App:
     def quit(self):
         shutdown_and_exit(self.worker)
 
+    def capture_visible(self):
+        """May our windows show up in screen capture? Only if the user wants that and our own frames can't see them."""
+        return bool(self.settings["stream_visible"]) and self.worker.capture_isolated()
+
     def tick(self):
-        w, ov = self.worker, self.overlay
+        w, ov, hw = self.worker, self.overlay, self.hudwin
         try:
             for ev in self.keys.take():
                 if ev == "f8":
                     self.toggle_autopilot()
+                elif ev == "esc":
+                    self.hud.big_open = False
                 elif w.autopilot.enabled:
                     w.autopilot.disengage("Autopilot off (you took over)")
             ap = w.autopilot
             if ap.enabled != self.ap_action.isChecked():
                 self.ap_action.setChecked(ap.enabled)
             with w.lock:
-                latest, mini = w.latest, w.minimap
+                latest = w.latest
             if self.control is not None:
                 self.control_label.setText(w.message or (ap.status if ap.enabled else "Running"))
             win = w.win
             if w.paused or win is None or not self.be.frontmost(win):
                 if ov.isVisible():
                     ov.hide()
+                if hw.isVisible():
+                    hw.hide()
                 return
             if latest is None:
                 rect, st = win["content"], None
@@ -316,10 +508,23 @@ class App:
                 rect, st = w.frame_shapes(latest, self._rlog)
             ov.debug_text = w.debug_text(st) if self.args.debug and st is not None else ""
             ov.autopilot_status = ap.status if (ap.enabled or time.time() - ap.t_status < 4.0) else ""
-            ov.place(tuple(rect))
+            vis = self.capture_visible()
+            ov.place(tuple(rect), vis)
             ov.state = st
-            ov.set_mini(mini)
             ov.update()
+            # the HUD window: placed over the HUD's own rect only, so the rest of the game still gets clicks
+            W, H = ov.width(), ov.height()
+            region = self.hud.region(W, H, st)
+            if region is None:
+                if hw.isVisible():
+                    hw.hide()
+            else:
+                hw.update_images()
+                hw.cmds = self.hud.build(W, H, st)
+                hw.place(tuple(rect), W, region, vis)      # Windows: SetWindowPos puts it above the overlay
+                if sys.platform != "win32":
+                    hw.raise_()
+                hw.update()
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 

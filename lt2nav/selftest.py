@@ -8,6 +8,41 @@ import sys
 import time
 
 
+def _test_window_capture(app):
+    """Windows Graphics Capture of one of our own windows: does window-only capture work on this machine?"""
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtCore import Qt
+    from .backends.win import WindowCapture
+    w = QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+    w.setStyleSheet("background: rgb(255, 0, 255);")
+    w.setGeometry(100, 100, 320, 200)
+    w.show()
+    for _ in range(20):
+        app.processEvents(); time.sleep(0.02)
+    try:
+        try:
+            cap = WindowCapture(int(w.winId()))
+        except Exception as e:  # noqa: BLE001   (reported, not fatal: some CI machines have no capture support)
+            print("wgc: unavailable:", e, flush=True)
+            return
+        t0 = time.time()
+        img = None
+        while img is None and time.time() - t0 < 5:
+            app.processEvents(); time.sleep(0.05)
+            img = cap.latest()
+        cap.stop()
+        if img is None:
+            print("wgc: no frames", flush=True)
+        else:
+            c = img[img.shape[0] // 2, img.shape[1] // 2]
+            print(f"wgc: {img.shape[1]}x{img.shape[0]} frame, centre BGR {tuple(int(v) for v in c)}", flush=True)
+            ok = c[0] > 200 and c[1] < 60 and c[2] > 200
+            print("wgc:", "OK" if ok else "WRONG PICTURE", flush=True)
+            assert ok, "window capture returned the wrong picture"
+    finally:
+        w.close()
+
+
 def run():
     t0 = time.time()
     import numpy as np
@@ -31,20 +66,59 @@ def run():
         o = net(preprocess(to_canonical(frame)))
         assert o["cell"].shape[-1] > 1000 and o["bev"].shape[-1] > 8
         print("model:", p.name, "verified, ran on", ",".join(getattr(net, "providers", [])), flush=True)
-        # The whole pipeline (tracker, router, minimap drawing, PNG), so a bundle missing a module fails here.
+        # The whole pipeline (tracker, router, directions, map, HUD), so a bundle missing a module fails here.
         from .engine import NavEngine
         from .imgops import png_bytes
-        from .minimap import MiniMap
-        from .world import ENTRANCE
+        from .minimap import base_map
+        from .directions import Directions
+        from .hud import Hud
+        from .settings import Settings
+        from .world import ENTRANCE, DESTINATIONS, WAYPOINT
         eng = NavEngine(p, dest="fineart")
         rng = np.random.default_rng(0)
         for i in range(4):
             st = eng.step(rng.integers(0, 255, (720, 1280, 3), np.uint8), t=i * 0.1,
                           keys={"thr": 0.0, "steer": 0.0, "t": i * 0.1})
-        route = eng.router.route(np.array(ENTRANCE, float), 1, "fineart")
-        img = MiniMap(eng.router).render(route=route, cam=np.array(ENTRANCE, float), yaw=0.3, dest="fineart")
-        assert png_bytes(img)[:4] == b"\x89PNG" and route is not None and len(route) > 10
-        print(f"pipeline: {len(st)} state keys, route {len(route)} points, minimap {img.shape[1]}x{img.shape[0]}",
+        r = eng.router
+        route = r.route(np.array(ENTRANCE, float), 1, "fineart")
+        assert route is not None and len(route) > 10
+        man = Directions(r).next_maneuver(route, None, "Fine Arts Shop")
+        assert man and man["text"]
+        img = base_map(r)
+        assert png_bytes(img)[:4] == b"\x89PNG"
+        # a waypoint picked on the map: a spot along the route
+        q = route[len(route) // 2]
+        node = r.node_at_map_point(q[0], q[2])
+        assert node is not None, "map point on the route not accepted"
+        DESTINATIONS[WAYPOINT] = {"label": "Waypoint", "pos": tuple(r.xyz[node])}
+        r.set_waypoint(node)
+        wroute = r.route(np.array(ENTRANCE, float), 1, WAYPOINT)
+        assert wroute is not None and len(wroute) > 10
+        r.set_waypoint(None)
+        del DESTINATIONS[WAYPOINT]
+
+        class _W:                       # the bits of Worker the HUD uses
+            dest = "fineart"
+            images = {"map": png_bytes(img)}
+
+            def map_ready(self): return True
+            def router_targets(self): return r.targets
+            def display_pose(self): return {"x": route[5][0], "z": route[5][2], "yaw": 0.5}
+            def tracker_yaw(self): return 0.5
+            def set_dest(self, k): pass
+            def set_waypoint(self, x, z, radius=3.0): return True
+            def clear_waypoint(self): pass
+
+        import tempfile
+        from pathlib import Path
+        hud = Hud(_W(), Settings(Path(tempfile.gettempdir()) / "lt2nav_selftest_settings.json"))
+        hst = {"route_full": route, "maneuver": man, "remaining": 500.0, "showing": True, "status": "", "dest": "fineart"}
+        n_cmds = len(hud.build(1280, 720, hst))
+        hud.big_open = True
+        n_big = len(hud.build(1280, 720, hst))
+        assert n_cmds > 10 and n_big > 10
+        print(f"pipeline: {len(st)} state keys, route {len(route)} points, next: {man['text']}, "
+              f"waypoint route {len(wroute)} points, map {img.shape[1]}x{img.shape[0]}, hud {n_cmds}/{n_big} cmds",
               flush=True)
     else:
         print("model: none available (set LT2_SELFTEST_DOWNLOAD=1 to test the network)", flush=True)
@@ -79,7 +153,19 @@ def run():
         img.fill(0)
         ov.render(img)
         assert img.pixelColor(320, 250).alpha() > 0, "overlay didn't paint"
-        print("qt: overlay painted", flush=True)
+        from .qt_app import paint_cmds
+        if p is not None:
+            himg = QImage(1280, 720, QImage.Format_ARGB32)
+            himg.fill(0)
+            from PySide6.QtGui import QPainter
+            qp = QPainter(himg)
+            hud.big_open = False
+            paint_cmds(qp, hud.build(1280, 720, hst), {"map": QImage.fromData(_W.images["map"], "PNG")})
+            qp.end()
+            assert himg.pixelColor(1100, 600).alpha() > 0, "HUD didn't paint"
+        print("qt: overlay and HUD painted", flush=True)
+        if sys.platform == "win32" and os.environ.get("LT2_SELFTEST_WGC") == "1":
+            _test_window_capture(app)
         del app
     print(f"SELFTEST OK ({time.time() - t0:.1f}s)", flush=True)
     return 0

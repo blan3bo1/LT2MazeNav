@@ -3,8 +3,10 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import dijkstra
 
-from .world import navgraph, parts, DESTINATIONS, DOOR_PERIOD, CACHE
+from .world import navgraph, parts, DESTINATIONS, DOOR_PERIOD, CACHE, WAYPOINT
 from .voxel import is_blockade, blockade_id, V
+
+SURFACE_Y = -30.0     # covered floors below this are underground (cave, tunnels); see Router.underground
 
 
 class Router:
@@ -25,7 +27,7 @@ class Router:
             l = (self.xyz - pos) @ R
             inside = (np.abs(l[:, 0]) <= s[0] / 2 + 4) & (np.abs(l[:, 1]) <= s[1] / 2 + 6) & (np.abs(l[:, 2]) <= s[2] / 2 + 4)
             self.block_nodes[blockade_id(p)] = np.flatnonzero(inside)
-        self.targets = {k: g.nearest(*d["pos"]) for k, d in DESTINATIONS.items()}
+        self.targets = {k: g.nearest(*d["pos"]) for k, d in DESTINATIONS.items() if k != WAYPOINT}
         self._pred = {}
         self._dist = {}
         self._len = {}
@@ -40,19 +42,80 @@ class Router:
         key = (int(open_door), dest)
         if key not in self._pred:
             f = CACHE / f"route_{open_door}_{dest}_{self.min_clear}.npz"
-            if f.exists():
+            if dest != WAYPOINT and f.exists():
                 z = np.load(f); self._dist[key], self._pred[key] = z["dist"], z["pred"]
             else:
                 d, pred = dijkstra(self.matrix_for(open_door), directed=False, indices=self.targets[dest], return_predecessors=True)
                 self._dist[key], self._pred[key] = d.astype(np.float32), pred.astype(np.int32)
-                CACHE.mkdir(parents=True, exist_ok=True)
-                np.savez_compressed(f, dist=self._dist[key], pred=self._pred[key])
+                if dest != WAYPOINT:                 # waypoints change: computed on demand (~0.1 s), not cached
+                    CACHE.mkdir(parents=True, exist_ok=True)
+                    np.savez_compressed(f, dist=self._dist[key], pred=self._pred[key])
         return self._dist[key], self._pred[key]
 
     def precompute(self):
         for door in range(DOOR_PERIOD):
             for dest in DESTINATIONS:
-                self.field(door, dest)
+                if dest != WAYPOINT:
+                    self.field(door, dest)
+
+    def set_waypoint(self, node):
+        """Route to graph node `node` as destination WAYPOINT (None clears it)."""
+        for cache in (self._pred, self._dist, self._len):
+            for key in [k for k in cache if k[1] == WAYPOINT]:
+                del cache[key]
+        if node is None:
+            self.targets.pop(WAYPOINT, None)
+        else:
+            self.targets[WAYPOINT] = int(node)
+
+    def underground(self):
+        """Bool per node: in the cave or its tunnels (solid overhead, below ground level), as opposed to the ground
+        outside under open sky. The maps draw underground floors over the ground above them."""
+        if not hasattr(self, "_underground"):
+            occ, c = self.g.occ, self.g.coords
+            iy = np.arange(occ.shape[1], dtype=np.int32)[None, :, None]
+            top = np.where(occ.any(1), (occ * iy).max(1), -1)        # highest solid voxel in each column
+            covered = c[:, 1] <= top[c[:, 0], c[:, 2]]
+            self._underground = covered & (self.xyz[:, 1] < SURFACE_Y) & self.connected()
+        return self._underground
+
+    def connected(self):
+        """Bool per node: on the road network the destinations are on (not a sealed-off pocket)."""
+        if not hasattr(self, "_connected"):
+            from scipy.sparse.csgraph import connected_components
+            _, lab = connected_components(self.base, directed=False)
+            main = np.unique(lab[[t for k, t in self.targets.items() if k != WAYPOINT]])
+            self._connected = np.isin(lab, main)
+        return self._connected
+
+    def drivable(self):
+        """Bool per node: the car fits there (enough wall clearance)."""
+        if not hasattr(self, "_drivable"):
+            self._drivable = self.g.clearance >= self.min_clear
+        return self._drivable
+
+    def node_at_map_point(self, x, z, radius=3.0, prefer_level=None):
+        """Drivable node under a top-down map point (x, z), or None if that spot is a wall / outside the maze.
+        Where floors overlap, the one the map draws on top wins: the shallowest underground floor."""
+        if not hasattr(self, "_tree2"):
+            from scipy.spatial import cKDTree
+            self._tree2 = cKDTree(self.xyz[:, [0, 2]])
+        idx = np.array(self._tree2.query_ball_point([x, z], r=radius), int)
+        if len(idx) == 0:
+            return None
+        ok = self.drivable()[idx] & self.connected()[idx]
+        shown = getattr(self, "map_shown", None)           # set by minimap.base_map: ground hidden over the cave
+        if shown is not None:
+            ok &= shown[idx]
+        idx = idx[ok]
+        if len(idx) == 0:
+            return None
+        cave = self.underground()[idx]
+        pool = idx[cave] if cave.any() else idx
+        yy = self.xyz[pool, 1]
+        top = pool[yy >= yy.max() - 4.0]                      # the top floor there
+        d = np.linalg.norm(self.xyz[top][:, [0, 2]] - [x, z], axis=1)
+        return int(top[np.argmin(d)])
 
     def nearest_node(self, pos, max_dist=40.0, dist_field=None):
         """Nearest reachable node to a world position (prefers nodes with a finite route)."""

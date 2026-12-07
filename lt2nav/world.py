@@ -16,6 +16,8 @@ DESTINATIONS = {
     "fineart": {"label": "Fine Arts Shop", "pos": (5256.0, -168.0, 720.0)},
     "entrance": {"label": "Maze entrance", "pos": ENTRANCE},   # the way back out
 }
+# A point picked on the map (added to DESTINATIONS while set; see Worker.set_waypoint).
+WAYPOINT = "waypoint"
 
 # Workspace.Region_MazeCave.Blockade.Blockader (server script):
 #   period = 8, unit = 4 days; day = floor(t % (period*unit) / unit); Blockade<day> is destroyed.

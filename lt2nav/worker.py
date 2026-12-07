@@ -15,7 +15,7 @@ import numpy as np
 from .autopilot import Autopilot
 from .imgops import png_bytes
 from .paths import LOGS
-from .world import DESTINATIONS
+from .world import DESTINATIONS, WAYPOINT
 
 SAVE_EVERY = int(os.environ.get("LT2_SAVE_EVERY", "15"))
 
@@ -51,7 +51,7 @@ def save_frame(stem, frame):
 
 
 class Worker(threading.Thread):
-    def __init__(self, backend, dest, door, fps, debug=False):
+    def __init__(self, backend, dest, door, fps, debug=False, stream_visible=True):
         super().__init__(daemon=True)
         self.be = backend
         self.debug = debug
@@ -59,14 +59,19 @@ class Worker(threading.Thread):
             (LOGS / "live_frames").mkdir(parents=True, exist_ok=True)
             self._log = open(LOGS / "live_debug.jsonl", "a")
         self.dest, self.door, self.fps = dest, door, fps
+        self.stream_visible = stream_visible
         self.paused = False
         self.lock = threading.Lock()
         self.latest = None          # (content rect, state)
-        self.minimap = None         # PNG bytes
         self.message = "Loading model…"
         self.engine = None
         self.model_request = None
         self.reset_request = False
+        self.waypoint_request = None    # ("set", node) | ("clear", None): applied by the worker thread
+        self.images = {}                # HUD images by key ("map": PNG of the maze from above)
+        self.directions = None
+        self.grabber = None
+        self.prev_dest = dest if dest != WAYPOINT else "fineart"
         self.win = None             # last Roblox window seen by the capture thread
         self.autopilot = Autopilot(frontmost=backend.frontmost)
         self.keysampler = backend.KeySampler()
@@ -80,9 +85,73 @@ class Worker(threading.Thread):
             self.model_request = k
 
     def set_dest(self, d):
+        if d not in DESTINATIONS:
+            return
+        if d != WAYPOINT:
+            self.prev_dest = d
         self.dest = d
         if self.engine:
             self.engine.set_destination(d)
+
+    # ---------------------------------------------------------------------------------- waypoint (map clicks)
+    def map_ready(self):
+        return "map" in self.images
+
+    def router_targets(self):
+        return self.engine.router.targets if self.engine is not None else {}
+
+    def set_waypoint(self, x, z, radius=3.0):
+        """Route to the drivable spot at map point (x, z). False if it's a wall or outside the maze. UI thread."""
+        if self.engine is None:
+            return False
+        node = self.engine.router.node_at_map_point(x, z, radius=radius)
+        if node is None:
+            return False
+        self.waypoint_request = ("set", node)
+        return True
+
+    def clear_waypoint(self):
+        self.waypoint_request = ("clear", None)
+
+    def _apply_waypoint(self):
+        req, self.waypoint_request = self.waypoint_request, None
+        r = self.engine.router
+        if req[0] == "set":
+            node = req[1]
+            DESTINATIONS[WAYPOINT] = {"label": "Waypoint", "pos": tuple(float(v) for v in r.xyz[node])}
+            r.set_waypoint(node)
+            self.dest = WAYPOINT
+            self.engine.set_destination(WAYPOINT)
+        else:
+            r.set_waypoint(None)
+            DESTINATIONS.pop(WAYPOINT, None)
+            if self.dest == WAYPOINT:
+                self.dest = self.prev_dest
+                self.engine.set_destination(self.prev_dest)
+
+    # ---------------------------------------------------------------------------------- pose for the maps
+    def display_pose(self):
+        """The smoothed pose the arrows were last drawn with (UI thread), if recent."""
+        d = getattr(self.engine, "_disp", None) if self.engine is not None else None
+        if d is None or d.get("last") is None or time.time() - d["t_last"] > 0.3:
+            return None
+        return d["last"]
+
+    def tracker_yaw(self):
+        tr = self.engine.tracker if self.engine is not None else None
+        return None if tr is None else tr.yaw
+
+    def capture_isolated(self):
+        """True when our own frames can't contain our overlay, so the overlay may be visible to screen capture."""
+        g = self.grabber
+        if g is None or not hasattr(g, "window_only"):
+            return True                 # macOS / Linux: always capture the Roblox window's own picture
+        return bool(g.window_only) and g.window_only_failed is None
+
+    def set_stream_visible(self, on):
+        g = self.grabber
+        if g is not None and hasattr(g, "window_only"):
+            g.window_only = bool(on)
 
     def _model_file(self, k):
         from .modelstore import ensure, MODELS
@@ -94,7 +163,8 @@ class Worker(threading.Thread):
     def run(self):
         try:
             from .engine import NavEngine
-            from .minimap import MiniMap
+            from .minimap import base_map
+            from .directions import Directions
             from .modelstore import active_model, ModelError
             while True:
                 try:
@@ -110,7 +180,9 @@ class Worker(threading.Thread):
             self.message = "Loading model…"
             self.engine = NavEngine(mp, dest=self.dest, door_override=self.door,
                                     use_motion=os.environ.get("LT2_NOMOTION") != "1")
-            self.mini = MiniMap(self.engine.router)
+            self.images["map"] = png_bytes(base_map(self.engine.router))
+            self.directions = Directions(self.engine.router)
+            self.engine.router.node_at_map_point(0.0, 0.0)          # build the lookup now, not on the first click
             self.message = ""
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
@@ -137,7 +209,9 @@ class Worker(threading.Thread):
 
     def capture_loop(self):
         """Grab frames continuously in parallel with processing (grab ~0.1 s, processing ~0.1 s)."""
-        grabber = self.be.Grabber()
+        grabber = self.grabber = self.be.Grabber()
+        if hasattr(grabber, "window_only"):
+            grabber.window_only = self.stream_visible
         min_period = 1.0 / self.fps
         while True:
             t0 = time.time()
@@ -219,6 +293,8 @@ class Worker(threading.Thread):
         if self.reset_request:
             self.reset_request = False
             self.engine.reset_at_entrance()
+        if self.waypoint_request is not None:
+            self._apply_waypoint()
         win, img, t_cap = data
         x, y, cw, ch = win["content"]
         scale = img.shape[1] / win["bounds"][2]
@@ -243,23 +319,18 @@ class Worker(threading.Thread):
                 save_frame(LOGS / "live_frames" / str(int(t_cap * 1000)), frame)
         self.rate = 0.8 * getattr(self, "rate", 0.0) + 0.2 / max(1e-3, t_cap - getattr(self, "_last_t", t_cap - 1))
         self._last_t = t_cap
+        e = self.engine
+        st["route_full"] = None
+        st["maneuver"] = None
+        if st.get("route") is not None and e.anchor.full is not None:
+            ahead = e.anchor.full[e.anchor.idx:]
+            st["route_full"] = ahead
+            try:
+                st["maneuver"] = self.directions.next_maneuver(ahead, st.get("remaining"), st["dest_label"])
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         with self.lock:
             self.latest = ((x, y, cw, ch), st)
-        if nmini % 3 == 0:
-            self.update_minimap(st)
-
-    def update_minimap(self, st):
-        e = self.engine
-        cam = yaw = route = None
-        if st.get("pose") is not None and st.get("inside", 0) >= 0.5:
-            cam = st["pose"][1]
-            yaw = e.tracker.yaw
-        if st.get("route") is not None and e.anchor.full is not None:
-            route = e.anchor.full[e.anchor.idx:]
-        img = self.mini.render(route=route, cam=cam, yaw=yaw, dest=st["dest"])
-        png = png_bytes(img)
-        with self.lock:
-            self.minimap = png
 
     def frame_shapes(self, latest, debug_log=None):
         """Shapes to draw now (route extrapolated to the current time), in overlay coordinates. UI thread."""

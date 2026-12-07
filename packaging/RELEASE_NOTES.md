@@ -7,11 +7,19 @@ AR navigation arrows for the Lumber Tycoon 2 Tropics cave maze, with an optional
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
-## What's new in 0.2
+## What's new in 0.3
 
-- **Much smaller downloads.** The app now runs its network with ONNX Runtime instead of PyTorch and does its image
-  processing without OpenCV. Same model, same results, and the network runs about twice as fast on the CPU.
-- The model is now an ONNX file. 0.2 downloads it once on first launch (about 85 MB), even if you used 0.1 before.
+- **Click to navigate.** Click the minimap to open the big map, then click any drivable spot to set a waypoint
+  (or a dot to pick a destination). Clear it from the map or the menu.
+- **Turn-by-turn directions** above the minimap ("Turn left · 60 studs"), announced at junctions.
+- **Minimap zoom buttons**: three heading-up zoom levels plus the whole maze.
+- **Display options**: arrows, minimap and directions can each be turned on or off.
+- **Clicking the HUD never takes focus from Roblox**, so the game keeps the keyboard (and the autopilot keeps
+  driving).
+- **Visible on streams.** On Windows the overlay used to be hidden from screen capture, so it didn't show on
+  Discord or OBS streams. It's now visible by default (Display > Visible in screen sharing / streams); the app now
+  reads only the Roblox window's own picture (Windows Graphics Capture), so the overlay can't confuse it. On
+  Windows 10 a yellow border may appear around the Roblox window while capturing (Windows 11 can hide it).
 
 ## Downloads
 

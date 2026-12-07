@@ -1,9 +1,10 @@
 """Windows backend (plain ctypes, no pywin32).
 
 Window: the top-level window of RobloxPlayerBeta.exe; the game area is its client rect (no title bar to crop).
-Capture: the client rect is copied from the screen with mss (BitBlt). Our own overlay window is excluded from
-    screen capture with SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) (Windows 10 2004 or later), so the arrows
-    never end up in the frames the network sees.
+Capture: Windows Graphics Capture of the Roblox window (windows-capture), which sees only that window's own
+    picture, so our overlay can stay visible to screen sharing / streams without ending up in the frames the network
+    sees. If that's unavailable, or the user hides the overlay from streams, the client rect is copied from the
+    screen with mss and the overlay is excluded from capture (SetWindowDisplayAffinity, Windows 10 2004+).
 Keys: GetAsyncKeyState is polled for W A S D / arrows (the driving cue for the pose filter, and to notice the
     player taking over); the autopilot sends scan-code key events with SendInput.
 All coordinates are physical pixels (the process is per-monitor DPI aware).
@@ -22,6 +23,7 @@ from ..imgops import resize_area
 NAME = "Windows"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+dwmapi = ctypes.WinDLL("dwmapi")
 
 try:                                                    # per-monitor v2: real pixel coordinates everywhere
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -107,13 +109,119 @@ def frontmost(win=None):
     return _exe_name(fg) in ROBLOX_EXES
 
 
+def _frame_bounds(hwnd):
+    """The window's visible frame on screen (what Windows Graphics Capture returns), or None."""
+    r = wintypes.RECT()
+    if dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:  # EXTENDED_FRAME_BOUNDS
+        return None
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
+def _import_windows_capture():
+    """windows-capture's __init__ imports OpenCV only to save screenshots, which we never do: give it a stand-in
+    so the app doesn't have to carry OpenCV (~100 MB)."""
+    import importlib.util
+    import sys
+    import types
+    if "cv2" not in sys.modules and importlib.util.find_spec("cv2") is None:   # source checkouts may have it
+        sys.modules["cv2"] = types.ModuleType("cv2")
+    from windows_capture import WindowsCapture
+    return WindowsCapture
+
+
+class WindowCapture:
+    """Windows Graphics Capture of one window: only that window's own picture, so overlays on top of it (ours, or
+    anything else) never end up in the frames. Frames arrive on the library's thread; grab() returns the newest."""
+
+    def __init__(self, hwnd):
+        WindowsCapture = _import_windows_capture()
+        self.hwnd = hwnd
+        self.lock = threading.Lock()
+        self.frame = None
+        self.t_frame = 0.0
+        self.closed = False
+        self.error = None
+        cap = None
+        for border in (False, None):          # turning the yellow border off needs Windows 11 / recent Windows 10
+            try:
+                cap = WindowsCapture(cursor_capture=False, draw_border=border, window_hwnd=int(hwnd),
+                                     minimum_update_interval=30)
+                break
+            except Exception as e:  # noqa: BLE001
+                self.error = e
+        if cap is None:
+            raise RuntimeError(f"Windows Graphics Capture unavailable: {self.error}")
+
+        @cap.event
+        def on_frame_arrived(frame, control):
+            if self.closed:
+                control.stop()
+                return
+            buf = frame.frame_buffer
+            with self.lock:
+                self.frame = np.array(buf[:, :, :3])       # copy: the buffer is reused for the next frame
+                self.t_frame = time.time()
+
+        @cap.event
+        def on_closed():
+            self.closed = True
+
+        self.control = cap.start_free_threaded()
+
+    def latest(self, max_age=1.0):
+        with self.lock:
+            if self.frame is None or time.time() - self.t_frame > max_age:
+                return None
+            return self.frame
+
+    def stop(self):
+        self.closed = True
+        try:
+            self.control.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class Grabber:
+    """Frames of the Roblox game area.
+
+    window_only=True (the default, needed when our overlay is visible to screen sharing / streams): Windows Graphics
+    Capture of the Roblox window. window_only=False: a screen copy (mss) with our overlay excluded from capture.
+    If Windows Graphics Capture can't start, `window_only_failed` is set and the screen copy is used."""
     MAX_W = 1600          # large/4K windows are scaled down: the network sees a 448-wide picture anyway
 
     def __init__(self):
         self._sct = None          # mss is per-thread: created on first grab in the capture thread
+        self.window_only = True
+        self.window_only_failed = None
+        self._wgc = None
 
-    def grab(self, win):
+    def _grab_window(self, win):
+        hwnd = win["handle"]
+        if self._wgc is not None and (self._wgc.hwnd != hwnd or self._wgc.closed):
+            self._wgc.stop()
+            self._wgc = None
+        if self._wgc is None:
+            self._wgc = WindowCapture(hwnd)
+            t0 = time.time()
+            while self._wgc.latest() is None and time.time() - t0 < 2.0:
+                time.sleep(0.02)
+        img = self._wgc.latest()
+        if img is None:
+            return None
+        # the capture is the whole window frame: crop the game (client) area
+        fb = _frame_bounds(hwnd)
+        x, y, w, h = win["bounds"]
+        if fb is not None:
+            sx = img.shape[1] / max(1, fb[2])
+            sy = img.shape[0] / max(1, fb[3])
+            x0, y0 = int(round((x - fb[0]) * sx)), int(round((y - fb[1]) * sy))
+            x1, y1 = x0 + int(round(w * sx)), y0 + int(round(h * sy))
+            if 0 <= x0 < x1 <= img.shape[1] and 0 <= y0 < y1 <= img.shape[0]:
+                img = img[y0:y1, x0:x1]
+        return img
+
+    def _grab_screen(self, win):
         import mss
         if self._sct is None:
             self._sct = mss.mss()
@@ -122,23 +230,38 @@ class Grabber:
             shot = self._sct.grab({"left": int(x), "top": int(y), "width": int(w), "height": int(h)})
         except Exception:  # noqa: BLE001
             return None
-        img = np.asarray(shot)[:, :, :3]
+        return np.asarray(shot)[:, :, :3]
+
+    def grab(self, win):
+        img = None
+        if self.window_only and self.window_only_failed is None:
+            try:
+                img = self._grab_window(win)
+            except Exception as e:  # noqa: BLE001
+                print("window capture failed, using screen capture:", e, flush=True)
+                self.window_only_failed = str(e)
+        if img is None and not (self.window_only and self.window_only_failed is None):
+            img = self._grab_screen(win)
+        if img is None:
+            return None
         if img.shape[1] > self.MAX_W:
             s = self.MAX_W / img.shape[1]
             img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
         return np.ascontiguousarray(img)
 
 
+def set_capture_visible(hwnd, visible):
+    """visible=False keeps a window (our overlay) out of all screen capture, screen sharing and streams included."""
+    WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x11
+    return bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_NONE if visible else WDA_EXCLUDEFROMCAPTURE))
+
+
 def exclude_from_capture(hwnd):
-    """Keep a window (our overlay) out of screen captures, so it can't leak into the network's input."""
-    WDA_EXCLUDEFROMCAPTURE = 0x11
-    return bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_EXCLUDEFROMCAPTURE))
+    return set_capture_visible(hwnd, False)
 
 
-def make_click_through(hwnd):
-    """Layered + transparent + no-activate tool window, always on top."""
+def _set_exstyle(hwnd, add):
     GWL_EXSTYLE = -20
-    WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST = 0x80000, 0x20, 0x80, 0x08000000, 0x8
     get = user32.GetWindowLongPtrW if hasattr(user32, "GetWindowLongPtrW") else user32.GetWindowLongW
     put = user32.SetWindowLongPtrW if hasattr(user32, "SetWindowLongPtrW") else user32.SetWindowLongW
     get.restype = ctypes.c_ssize_t
@@ -146,7 +269,21 @@ def make_click_through(hwnd):
     put.restype = ctypes.c_ssize_t
     put.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     h = wintypes.HWND(hwnd)
-    put(h, GWL_EXSTYLE, get(h, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
+    put(h, GWL_EXSTYLE, get(h, GWL_EXSTYLE) | add)
+
+
+WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TOPMOST = 0x80000, 0x20, 0x80, 0x08000000, 0x8
+WM_MOUSEACTIVATE, MA_NOACTIVATE = 0x21, 3
+
+
+def make_click_through(hwnd):
+    """Layered + transparent + no-activate tool window, always on top (the arrows overlay)."""
+    _set_exstyle(hwnd, WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
+
+
+def make_no_activate(hwnd):
+    """Clickable, but clicking it never takes focus from the game (the minimap / map window)."""
+    _set_exstyle(hwnd, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST)
 
 
 def place_window(hwnd, rect):
@@ -159,7 +296,7 @@ def place_window(hwnd, rect):
 
 # ------------------------------------------------------------------------------------------------ keys
 VK = {"w": (0x57,), "a": (0x41,), "s": (0x53,), "d": (0x44,), "up": (0x26,), "down": (0x28,), "left": (0x25,),
-      "right": (0x27,), "space": (0x20,), "f8": (0x77,), "i": (0x49,)}
+      "right": (0x27,), "space": (0x20,), "f8": (0x77,), "i": (0x49,), "esc": (0x1B,)}
 DRIVE = {"w": ("w", "up"), "s": ("s", "down"), "a": ("a", "left"), "d": ("d", "right")}
 
 

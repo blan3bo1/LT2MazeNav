@@ -2,9 +2,11 @@
 
   .venv/bin/python -m lt2nav.overlay_app [--dest fineart|cavern] [--door N] [--fps 8]
 
-A transparent, click-through window follows the Roblox game window. A worker thread grabs the game frame,
-runs the pose model + tracker + router (NavEngine) and hands the resulting shapes to the view.
-Menu-bar item "LT2 Nav": choose destination, autopilot, toggle minimap, pause, quit.
+A transparent, click-through window follows the Roblox game window and draws the AR arrows. A worker thread grabs
+the game frame, runs the pose model + tracker + router (NavEngine) and hands the resulting shapes to the view.
+A second, small non-activating panel draws the HUD (turn-by-turn box, minimap, big map; lt2nav/hud.py): it takes
+clicks without activating this app, so Roblox keeps keyboard focus.
+Menu-bar item "LT2 Nav": destination / waypoint, map, autopilot, display options, model, pause, quit.
 The route is drawn at display rate (30 Hz) from the smoothed pose, extrapolated between tracker updates.
 Autopilot: F8 or the menu toggles it; pressing W/A/S/D/arrows/space yourself takes over (turns it off).
 """
@@ -14,7 +16,8 @@ import traceback
 
 import numpy as np
 import objc
-from AppKit import (NSEvent, NSEventMaskKeyDown, NSApplication, NSWindow, NSView, NSColor, NSBezierPath, NSFont, NSScreen, NSImage,
+from AppKit import (NSEvent, NSEventMaskKeyDown, NSApplication, NSWindow, NSPanel, NSView, NSColor, NSBezierPath, NSFont,
+                    NSScreen, NSImage, NSGraphicsContext, NSAffineTransform,
                     NSStatusBar, NSMenu, NSMenuItem, NSAttributedString, NSFontAttributeName,
                     NSForegroundColorAttributeName, NSBackingStoreBuffered, NSWindowStyleMaskBorderless,
                     NSFloatingWindowLevel, NSApplicationActivationPolicyAccessory, NSVariableStatusItemLength,
@@ -23,9 +26,14 @@ from AppKit import (NSEvent, NSEventMaskKeyDown, NSApplication, NSWindow, NSView
 from Foundation import NSObject, NSTimer, NSMakeRect, NSMakePoint, NSData
 
 from .backends import mac as backend
+from .hud import Hud
 from .paths import LOGS
+from .settings import Settings
 from .worker import Worker, shutdown_and_exit
-from .world import DESTINATIONS
+from .world import DESTINATIONS, WAYPOINT
+
+NSWindowStyleMaskNonactivatingPanel = 1 << 7
+NSImageInterpolationHigh = 3
 
 
 # --------------------------------------------------------------------------------------------- drawing
@@ -46,6 +54,153 @@ def text_size(s, size=13, bold=False):
     return NSAttributedString.alloc().initWithString_attributes_(s, {NSFontAttributeName: font}).size()
 
 
+_text_cache = {}
+
+
+def _attr_string(s, size, bold, color):
+    key = (s, round(size * 2), bold, color)
+    a = _text_cache.get(key)
+    if a is None:
+        font = NSFont.boldSystemFontOfSize_(size) if bold else NSFont.systemFontOfSize_(size)
+        a = NSAttributedString.alloc().initWithString_attributes_(
+            s, {NSFontAttributeName: font, NSForegroundColorAttributeName: ns_color(color)})
+        if len(_text_cache) > 400:
+            _text_cache.clear()
+        _text_cache[key] = a
+    return a
+
+
+def _path_from(pts, close):
+    path = NSBezierPath.bezierPath()
+    path.moveToPoint_(NSMakePoint(float(pts[0][0]), float(pts[0][1])))
+    for q in pts[1:]:
+        path.lineToPoint_(NSMakePoint(float(q[0]), float(q[1])))
+    if close:
+        path.closePath()
+    return path
+
+
+def _fill_stroke(path, fill, stroke, sw):
+    if fill:
+        ns_color(fill).set()
+        path.fill()
+    if stroke:
+        ns_color(stroke).set()
+        path.setLineWidth_(sw)
+        path.stroke()
+
+
+def paint_cmds(cmds, images):
+    """Paint lt2nav.hud drawing commands in the current (flipped) view, already offset to overlay coordinates."""
+    ctx = NSGraphicsContext.currentContext()
+    clips = 0
+    for c in cmds:
+        op = c[0]
+        if op == "rect":
+            _, x, y, w, h, r, fill, stroke, sw = c
+            _fill_stroke(NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, w, h), r, r), fill, stroke, sw)
+        elif op == "clip":
+            _, x, y, w, h, r = c
+            NSGraphicsContext.saveGraphicsState(); clips += 1
+            NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, w, h), r, r).addClip()
+        elif op == "unclip":
+            if clips:
+                NSGraphicsContext.restoreGraphicsState(); clips -= 1
+        elif op == "image":
+            _, key, (u0, v0, u1, v1), m, alpha = c
+            img = images.get(key)
+            if img is None or u1 <= u0 or v1 <= v0:
+                continue
+            NSGraphicsContext.saveGraphicsState()
+            ctx.setImageInterpolation_(NSImageInterpolationHigh)
+            t = NSAffineTransform.transform()
+            t.setTransformStruct_(tuple(float(v) for v in m))
+            t.concat()
+            ih = img.size().height                     # NSImage source rects count from the bottom
+            img.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+                NSMakeRect(u0, v0, u1 - u0, v1 - v0), NSMakeRect(u0, ih - v1, u1 - u0, v1 - v0),
+                NSCompositingOperationSourceOver, alpha, True, None)
+            NSGraphicsContext.restoreGraphicsState()
+        elif op == "line":
+            _, pts, col, w = c
+            if len(pts) < 2:
+                continue
+            path = _path_from(pts, False)
+            path.setLineCapStyle_(1); path.setLineJoinStyle_(1)          # round
+            ns_color(col).set(); path.setLineWidth_(w); path.stroke()
+        elif op == "poly":
+            _, pts, fill, stroke, sw = c
+            _fill_stroke(_path_from(pts, True), fill, stroke, sw)
+        elif op == "circle":
+            _, cx, cy, r, fill, stroke, sw = c
+            _fill_stroke(NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - r, cy - r, 2 * r, 2 * r)), fill, stroke, sw)
+        elif op == "text":
+            _, t, x, y, size, bold, col, align = c
+            a = _attr_string(t, size, bold, tuple(col))
+            w = a.size().width
+            x0 = x if align == "l" else x - w / 2 if align == "c" else x - w
+            a.drawAtPoint_(NSMakePoint(x0, y))
+    while clips:
+        NSGraphicsContext.restoreGraphicsState(); clips -= 1
+
+
+class HudPanel(NSPanel):
+    """Never becomes key or main: clicking it leaves Roblox focused."""
+
+    def canBecomeKeyWindow(self):
+        return False
+
+    def canBecomeMainWindow(self):
+        return False
+
+
+class HudView(NSView):
+    def initWithFrame_(self, frame):
+        self = objc.super(HudView, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.hud = None
+        self.cmds = []
+        self.origin = (0.0, 0.0)
+        self.images = {}
+        self._img_src = {}
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def acceptsFirstMouse_(self, ev):
+        return True
+
+    def update_images(self, worker):
+        for k, png in worker.images.items():
+            if self._img_src.get(k) is not png:
+                self._img_src[k] = png
+                self.images[k] = NSImage.alloc().initWithData_(NSData.dataWithBytes_length_(png, len(png)))
+
+    def mouseDown_(self, ev):
+        try:
+            p = self.convertPoint_fromView_(ev.locationInWindow(), None)
+            if self.hud is not None:
+                self.hud.click(self.origin[0] + p.x, self.origin[1] + p.y)
+                self.setNeedsDisplay_(True)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def drawRect_(self, rect):
+        NSColor.clearColor().set()
+        NSBezierPath.fillRect_(rect)
+        t = NSAffineTransform.transform()
+        t.translateXBy_yBy_(-self.origin[0], -self.origin[1])
+        NSGraphicsContext.saveGraphicsState()
+        t.concat()
+        try:
+            paint_cmds(self.cmds, self.images)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        NSGraphicsContext.restoreGraphicsState()
+
+
 class OverlayView(NSView):
     def initWithFrame_(self, frame):
         self = objc.super(OverlayView, self).initWithFrame_(frame)
@@ -53,9 +208,7 @@ class OverlayView(NSView):
             return None
         self.state = None
         self.message = ""
-        self.mini_png = None
-        self.mini_img = None
-        self.show_minimap = True
+        self.show_arrows = True
         self.fade = 0.0
         self.autopilot_status = ""
         self.debug_text = ""
@@ -65,11 +218,6 @@ class OverlayView(NSView):
     def isFlipped(self):
         return True
 
-    def setMini_(self, png):
-        if png is not None and png is not self.mini_png:
-            self.mini_png = png
-            self.mini_img = NSImage.alloc().initWithData_(NSData.dataWithBytes_length_(png, len(png)))
-
     def drawRect_(self, rect):
         NSColor.clearColor().set()
         NSBezierPath.fillRect_(rect)
@@ -77,7 +225,7 @@ class OverlayView(NSView):
         H = self.frame().size.height
         st = self.state
         self.fade = min(1.0, self.fade + 0.12) if st is not None and st.get("shapes") else 0.0
-        if st is not None:
+        if st is not None and self.show_arrows:
             for sh in st["shapes"]:
                 p = sh["poly"]
                 if not np.all(np.isfinite(p)):
@@ -101,12 +249,6 @@ class OverlayView(NSView):
                 ns_color((1.0, 0.78, 0.15, 0.9)).set(); ln.setLineWidth_(3); ln.stroke()
                 NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(tx - 11, ty - 11, 22, 22)).fill()
         self.draw_hud(W, H, st)
-        if self.show_minimap and self.mini_img is not None and st is not None and st.get("inside", 0) >= 0.5:
-            sz = self.mini_img.size()
-            k = min(1.0, (W * 0.28) / sz.width)
-            r = NSMakeRect(W - sz.width * k - 12, H - sz.height * k - 12, sz.width * k, sz.height * k)
-            self.mini_img.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
-                r, NSMakeRect(0, 0, 0, 0), NSCompositingOperationSourceOver, 0.92, True, None)
 
     def draw_hud(self, W, H, st):
         lines = self.worker.hud_lines(st, self.autopilot_status, self.debug_text)
@@ -138,8 +280,11 @@ class AppDelegate(NSObject):
 
     def applicationDidFinishLaunching_(self, _):
         a = self.args
-        self.worker = Worker(backend, a.dest, a.door, a.fps, debug=a.debug)
+        self.settings = Settings()
+        self.worker = Worker(backend, a.dest, a.door, a.fps, debug=a.debug, stream_visible=self.settings["stream_visible"])
         self.worker.start()
+        behaviour = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
+                     | NSWindowCollectionBehaviorStationary)
         self.win = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, 400, 300), NSWindowStyleMaskBorderless, NSBackingStoreBuffered, False)
         self.win.setOpaque_(False)
@@ -147,60 +292,129 @@ class AppDelegate(NSObject):
         self.win.setHasShadow_(False)
         self.win.setIgnoresMouseEvents_(True)
         self.win.setLevel_(NSFloatingWindowLevel)
-        self.win.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
-                                        | NSWindowCollectionBehaviorStationary)
+        self.win.setCollectionBehavior_(behaviour)
         self.view = OverlayView.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 300))
         self.view.worker = self.worker
+        self.view.show_arrows = self.settings["show_arrows"]
         self.win.setContentView_(self.view)
+        # the HUD: a non-activating panel, so clicking the minimap / map never takes focus from Roblox
+        self.hud = Hud(self.worker, self.settings)
+        self.panel = HudPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 300, 200), NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
+            NSBackingStoreBuffered, False)
+        self.panel.setOpaque_(False)
+        self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(False)
+        self.panel.setIgnoresMouseEvents_(False)
+        self.panel.setHidesOnDeactivate_(False)          # this app is never the active one
+        self.panel.setBecomesKeyOnlyIfNeeded_(True)
+        self.panel.setFloatingPanel_(True)
+        self.panel.setLevel_(NSFloatingWindowLevel + 1)
+        self.panel.setCollectionBehavior_(behaviour)
+        self.hudview = HudView.alloc().initWithFrame_(NSMakeRect(0, 0, 300, 200))
+        self.hudview.hud = self.hud
+        self.panel.setContentView_(self.hudview)
+        self.apply_sharing()
         self.build_menu()
         self.monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(NSEventMaskKeyDown, self.keyDown_)
         self.timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1 / 30, self, "tick:", None, True)
+
+    @objc.python_method
+    def apply_sharing(self):
+        """Screen sharing / streams see our windows only if the user wants that. (Our own capture reads the Roblox
+        window's picture alone, so it never contains them either way.)"""
+        t = 1 if self.settings["stream_visible"] else 0          # NSWindowSharingReadOnly / NSWindowSharingNone
+        self.win.setSharingType_(t)
+        self.panel.setSharingType_(t)
+
+    @objc.python_method
+    def _item(self, menu, title, action, key=""):
+        it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, key)
+        it.setTarget_(self)
+        menu.addItem_(it)
+        return it
 
     def build_menu(self):
         self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         self.item.button().setTitle_("LT2 Nav")
         m = NSMenu.alloc().init()
+        m.setDelegate_(self)
         self.dest_items = {}
-        for k, d in DESTINATIONS.items():
-            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(d["label"], "pickDest:", "")
-            it.setTarget_(self); it.setRepresentedObject_(k)
-            m.addItem_(it); self.dest_items[k] = it
+        for k, d in list(DESTINATIONS.items()) + [(WAYPOINT, {"label": "Waypoint (set on the map)"})]:
+            it = self._item(m, d["label"], "pickDest:")
+            it.setRepresentedObject_(k)
+            self.dest_items[k] = it
+        self._item(m, "Open map…", "openMap:")
+        self.clear_wp_item = self._item(m, "Clear waypoint", "clearWaypoint:")
         m.addItem_(NSMenuItem.separatorItem())
-        it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("I'm at the maze entrance (reset position)", "resetEntrance:", "")
-        it.setTarget_(self); m.addItem_(it)
-        self.ap_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Autopilot (F8)", "toggleAutopilot:", "")
-        self.ap_item.setTarget_(self); m.addItem_(self.ap_item)
+        self._item(m, "I'm at the maze entrance (reset position)", "resetEntrance:")
+        self.ap_item = self._item(m, "Autopilot (F8)", "toggleAutopilot:")
         m.addItem_(NSMenuItem.separatorItem())
+        dm = NSMenu.alloc().init()
+        dm.setAutoenablesItems_(False)
+        self.display_items = {}
+        for key, label in (("show_arrows", "Navigation arrows"), ("show_minimap", "Minimap"),
+                           ("show_directions", "Turn-by-turn directions"), (None, None),
+                           ("stream_visible", "Visible in screen sharing / streams")):
+            if key is None:
+                dm.addItem_(NSMenuItem.separatorItem())
+                continue
+            it = self._item(dm, label, "toggleSetting:")
+            it.setRepresentedObject_(key)
+            self.display_items[key] = it
+        top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Display", None, "")
+        top.setSubmenu_(dm); m.addItem_(top)
         from .modelstore import MODELS
         mm = NSMenu.alloc().init()
         self.model_items = {}
         for k, (label, *_r) in MODELS.items():
-            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(label, "pickModel:", "")
-            it.setTarget_(self); it.setRepresentedObject_(k)
-            mm.addItem_(it); self.model_items[k] = it
+            it = self._item(mm, label, "pickModel:")
+            it.setRepresentedObject_(k)
+            self.model_items[k] = it
         top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Model", None, "")
         top.setSubmenu_(mm); m.addItem_(top)
         m.addItem_(NSMenuItem.separatorItem())
-        self.mini_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Show minimap", "toggleMini:", "")
-        self.mini_item.setTarget_(self); m.addItem_(self.mini_item)
-        self.pause_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Pause", "togglePause:", "")
-        self.pause_item.setTarget_(self); m.addItem_(self.pause_item)
+        self.pause_item = self._item(m, "Pause", "togglePause:")
         m.addItem_(NSMenuItem.separatorItem())
         q = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Quit LT2 Nav", "terminate:", "q")
         m.addItem_(q)
+        m.setAutoenablesItems_(False)
         self.item.setMenu_(m)
         self.refresh_menu()
 
+    def menuWillOpen_(self, _):
+        self.refresh_menu()
+
     def refresh_menu(self):
+        has_wp = WAYPOINT in DESTINATIONS
         for k, it in self.dest_items.items():
             it.setState_(1 if k == self.worker.dest else 0)
-        self.mini_item.setState_(1 if self.view.show_minimap else 0)
+        self.dest_items[WAYPOINT].setEnabled_(has_wp)
+        self.clear_wp_item.setEnabled_(has_wp)
+        for key, it in self.display_items.items():
+            it.setState_(1 if self.settings[key] else 0)
         self.pause_item.setState_(1 if self.worker.paused else 0)
         self.ap_item.setState_(1 if self.worker.autopilot.enabled else 0)
         from .modelstore import active_model
         cur = self.worker.model_request or active_model()
         for k, it in self.model_items.items():
             it.setState_(1 if k == cur else 0)
+
+    def toggleSetting_(self, sender):
+        key = sender.representedObject()
+        on = self.settings.toggle(key)
+        if key == "show_arrows":
+            self.view.show_arrows = on
+        elif key == "stream_visible":
+            self.apply_sharing()
+        self.refresh_menu()
+
+    def openMap_(self, _):
+        self.hud.big_open = True
+
+    def clearWaypoint_(self, _):
+        self.worker.clear_waypoint()
+        self.refresh_menu()
 
     def resetEntrance_(self, _):
         if self.worker.engine is not None:
@@ -227,6 +441,8 @@ class AppDelegate(NSObject):
             elif ap.enabled and code in (13, 0, 1, 2, 49, 123, 124, 125, 126):
                 ap.disengage("Autopilot off (you took over)")
                 self.refresh_menu()
+            elif code == 53 and self.hud.big_open:            # Esc closes the big map
+                self.hud.big_open = False
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
@@ -238,25 +454,26 @@ class AppDelegate(NSObject):
         self.worker.set_dest(sender.representedObject())
         self.refresh_menu()
 
-    def toggleMini_(self, _):
-        self.view.show_minimap = not self.view.show_minimap
-        self.refresh_menu()
-
     def togglePause_(self, _):
         self.worker.paused = not self.worker.paused
         self.refresh_menu()
 
+    @objc.python_method
+    def hide_all(self):
+        self.win.orderOut_(None)
+        self.panel.orderOut_(None)
+
     def tick_(self, _):
         w = self.worker
         with w.lock:
-            latest, mini = w.latest, w.minimap
+            latest = w.latest
         if self.worker.paused or not backend.frontmost():
-            self.win.orderOut_(None)
+            self.hide_all()
             return
         if latest is None:
             b = w.win or backend.find_roblox()
             if b is None:
-                self.win.orderOut_(None)
+                self.hide_all()
                 return
             x, y, cw, ch = b["content"]
             st = None
@@ -283,10 +500,28 @@ class AppDelegate(NSObject):
             self.view.setFrame_(NSMakeRect(0, 0, cw, ch))
         self.view.state = st
         self.view.message = w.message
-        self.view.setMini_(mini)
         self.view.setNeedsDisplay_(True)
         if not self.win.isVisible():
             self.win.orderFrontRegardless()
+        # HUD panel over the HUD's own rect only: the rest of the game keeps getting its clicks
+        try:
+            region = self.hud.region(cw, ch, st)
+            if region is None:
+                self.panel.orderOut_(None)
+            else:
+                rx, ry, rw, rh = region
+                self.hudview.update_images(w)
+                self.hudview.cmds = self.hud.build(cw, ch, st)
+                self.hudview.origin = (rx, ry)
+                pf = NSMakeRect(x + rx, primary_h - (y + ry + rh), rw, rh)
+                if self.panel.frame() != pf:
+                    self.panel.setFrame_display_(pf, False)
+                    self.hudview.setFrame_(NSMakeRect(0, 0, rw, rh))
+                self.hudview.setNeedsDisplay_(True)
+                if not self.panel.isVisible():
+                    self.panel.orderFrontRegardless()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
 
 
 def main():

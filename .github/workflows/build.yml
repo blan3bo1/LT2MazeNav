@@ -55,6 +55,10 @@ jobs:
       - name: Dependencies (the app's only, no PyTorch)
         run: python -m pip install -r requirements.txt pyinstaller==6.22.3
 
+      - name: Window capture library (Windows; without its OpenCV dependency)
+        if: runner.os == 'Windows'
+        run: python -m pip install --no-deps windows-capture==2.0.1
+
       - name: Self-test from source
         env:
           QT_QPA_PLATFORM: offscreen
@@ -66,7 +70,8 @@ jobs:
 
       - name: Self-test the build
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: ${{ runner.os == 'Windows' && 'windows' || 'offscreen' }}   # Windows: real windows, for the capture test
+          LT2_SELFTEST_WGC: "1"
           LT2_SELFTEST_QT: ${{ runner.os != 'macOS' && '1' || '0' }}   # the Mac app is Cocoa, no Qt
         run: |
           case "$RUNNER_OS" in
