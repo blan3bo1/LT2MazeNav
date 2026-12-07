@@ -94,6 +94,20 @@ class SurfaceGraph:
         return np.asarray(self.tree.query_ball_point([p[0], p[1] * 2.0, p[2]], r), dtype=np.int64)
 
 
+class _Trans:
+    """Sparse column-stochastic transition plus an optional 'stay' diagonal (b -> M @ b + stay * b)."""
+    __slots__ = ("M", "stay")
+
+    def __init__(self, M, stay):
+        self.M, self.stay = M, stay
+
+    def __matmul__(self, b):
+        out = self.M @ b
+        if self.stay is not None:
+            out += self.stay * b
+        return out
+
+
 class GraphTracker:
     conf_pos, conf_t = None, None     # last confidently tracked node position and time
     far_reach, far_speed, far_hold = 40.0, 25.0, 2.0
@@ -114,6 +128,7 @@ class GraphTracker:
         pz = np.clip(((g.pos[:, 2] - Z0) / 4.0).astype(int), 0, m.nz - 1)
         band = np.abs(g.pos[:, 1][:, None] - m.levels[None]).argmin(1)
         self.px, self.pz, self.band = px, pz, band
+        self._groups = m.node_groups(band, px, pz)
         key, _ = load_cells()
         lut = {(int(a), int(b), int(c)): i for i, (a, b, c) in enumerate(key)}
         kx, kz = np.floor(g.pos[:, 0] / CELL).astype(int), np.floor(g.pos[:, 2] / CELL).astype(int)
@@ -124,6 +139,9 @@ class GraphTracker:
         M0 = sparse.csr_matrix((np.arange(1, E + 1, dtype=np.float64), (g.v, g.u)), shape=(g.n, g.n))
         self._order = M0.data.astype(np.int64) - 1
         self._M = M0
+        # edge attributes in the matrix's storage order, so a frame's transition is built without reordering
+        self._u_o = g.u[self._order]
+        self._dir_o = np.ascontiguousarray(g.dir[self._order])
         self._iso_w = None
         self.allowed = np.ones(g.n, bool)
         self.set_blocked(block_nodes)
@@ -138,6 +156,7 @@ class GraphTracker:
             self.allowed[sn[sn >= 0]] = False
         ok = self.allowed[self.g.u] & self.allowed[self.g.v]
         self._edge_ok = ok.astype(np.float64)
+        self._edge_ok_o = self._edge_ok[self._order]
         w = self._edge_ok
         self._iso = self._transition(w)
         g = self.g
@@ -145,15 +164,17 @@ class GraphTracker:
 
     def _transition(self, w):
         """Column-stochastic M (b_next = M @ b) from per-edge weights w (directed edges u->v)."""
+        return self._transition_o(w[self._order])
+
+    def _transition_o(self, w_o):
+        """Same, from weights in the matrix's storage order. Dead-end nodes (no allowed edge) keep their mass."""
         g = self.g
-        rs = np.bincount(g.u, weights=w, minlength=g.n)
-        stay = rs <= 0
-        val = w / np.maximum(rs[g.u], 1e-12)
-        M = self._M.copy()
-        M.data = val[self._order]
-        if stay.any():   # dead-end nodes (no allowed edge) keep their mass
-            M = M + sparse.diags(stay.astype(np.float64))
-        return M
+        rs = np.bincount(self._u_o, weights=w_o, minlength=g.n)
+        stay = (rs <= 0).astype(np.float64)
+        M0 = self._M
+        M = sparse.csr_matrix((w_o / np.maximum(rs[self._u_o], 1e-12), M0.indices, M0.indptr), shape=M0.shape,
+                              copy=False)
+        return _Trans(M, stay if stay.any() else None)
 
     def reset(self, prior=None):
         a = self.allowed.astype(np.float64)
@@ -217,10 +238,13 @@ class GraphTracker:
         np.add.at(pi, k0, wd * (1 - fr))
         np.add.at(pi, np.minimum(k0 + 1, K + 1), wd * fr)
         pi = pi[: K + 1] / pi[: K + 1].sum()
-        fwd, _ = axes(self.yaw)
-        cosang = g.dir @ fwd
-        w = np.exp(self.kappa * (cosang - 1.0)) * self._edge_ok
-        Mf = self._transition(w)
+        # the forward-biased walk for this heading (2-degree bins: rebuilt only when the heading changes)
+        key = (int(round(math.degrees(self.yaw) / 2.0)) % 180, self.kappa, id(self._edge_ok_o))
+        if getattr(self, "_mf_key", None) != key:
+            fwd, _ = axes(math.radians(key[0] * 2.0))
+            w = np.exp(self.kappa * (self._dir_o @ fwd - 1.0)) * self._edge_ok_o
+            self._mf, self._mf_key = self._transition_o(w), key
+        Mf = self._mf
         out = np.zeros_like(b)
         bf, bi = b.copy(), b.copy()
         for k in range(K + 1):
@@ -271,8 +295,7 @@ class GraphTracker:
         a = self.allowed / self.allowed.sum()
         b = (1 - self.eps) * b + self.eps * a       # a sliver of "could be anywhere" keeps recovery possible
         # observation log-likelihood per node
-        S = self.m.score_bands(bev_logit, yaw)
-        s = S[self.band, self.px, self.pz]
+        s = self.m.score_nodes(bev_logit, yaw, self._groups, self.g.n).astype(np.float64)
         ll = self.beta * s
         if self.cell_alpha > 0:
             cp = np.where(self.cellidx >= 0, cell_prob[np.maximum(self.cellidx, 0)] * len(cell_prob), 1e-3)

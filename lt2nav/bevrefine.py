@@ -88,3 +88,52 @@ class BevRefiner:
         i0 = (len(self.dyaws) // 2, (self.na // 2) * self.nl + self.nl // 2)
         info = {"gain": float(ll[k, j] - ll[i0]), "dyaw": float(dyaw), "along": float(dal), "lat": float(dla)}
         return x + ddx, z + ddz, _wrap(yaw + dyaw), info
+
+
+class FastBevRefiner:
+    """BevRefiner's result at a fraction of the cost: the same correlation of the predicted layout with the floor
+    map, done as small FFT correlations (one per heading offset, 2-stud position grid) instead of resampling the map
+    at every cell for every offset; sub-step heading and position from parabolic fits, same priors."""
+
+    def __init__(self, beta=0.01, sd_pos=1.5, sd_along=1.5, sd_yaw=math.radians(5), yaw_range=8.0, yaw_step=2.0,
+                 pos_range=4.0):
+        from .pftrack import LocalMatcher
+        self.beta, self.sd_pos, self.sd_along, self.sd_yaw = beta, sd_pos, sd_along, sd_yaw
+        self.dyaws = np.radians(np.arange(-yaw_range, yaw_range + 1e-6, yaw_step))
+        self.lm = LocalMatcher(half=pos_range)
+        r = self.lm.rw
+        o = (np.arange(2 * r + 1) - r) * V
+        self.ox, self.oz = np.meshgrid(o, o, indexing="ij")      # world offsets of the correlation grid
+
+    def refine(self, bev_logit, x, z, yaw, floor):
+        import scipy.fft as sfft
+        lm = self.lm
+        # window centred on the 2-stud cell containing (x, z): correlation grid point (rw, rw) = that cell's centre
+        S, ix0, iz0 = lm.window(x, z, floor)
+        cx = X0 + (ix0 + lm.rk + lm.rw + 0.5) * V
+        cz = Z0 + (iz0 + lm.rk + lm.rw + 0.5) * V
+        FS = sfft.rfft2(S, s=lm.fshape)
+        C = lm.correlate(FS, [lm.kernel(bev_logit, yaw + dy) for dy in self.dyaws])     # (ny, m, m)
+        fwd0 = np.array([-math.sin(yaw), -math.cos(yaw)]); right0 = np.array([math.cos(yaw), -math.sin(yaw)])
+        dx, dz = self.ox + (cx - x), self.oz + (cz - z)                                 # offsets from the input pose
+        al = dx * fwd0[0] + dz * fwd0[1]
+        la = dx * right0[0] + dz * right0[1]
+        ll = self.beta * C
+        ll -= 0.5 * ((self.dyaws / self.sd_yaw) ** 2)[:, None, None]
+        ll -= 0.5 * ((al / self.sd_along) ** 2 + (la / self.sd_pos) ** 2)[None]
+        k, i, j = np.unravel_index(int(np.argmax(ll)), ll.shape)
+
+        def para(a, b, c):
+            d = a - 2 * b + c
+            return 0.0 if d >= 0 else float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+        dyaw = self.dyaws[k]
+        if 0 < k < len(self.dyaws) - 1:
+            dyaw += para(ll[k - 1, i, j], ll[k, i, j], ll[k + 1, i, j]) * (self.dyaws[1] - self.dyaws[0])
+        G = ll[k]
+        m = G.shape[0]
+        fx = para(G[i - 1, j], G[i, j], G[i + 1, j]) if 0 < i < m - 1 else 0.0
+        fz = para(G[i, j - 1], G[i, j], G[i, j + 1]) if 0 < j < m - 1 else 0.0
+        nx = x + dx[i, j] + fx * V
+        nz = z + dz[i, j] + fz * V
+        info = {"gain": float(ll[k, i, j] - ll.max()), "dyaw": float(dyaw)}
+        return nx, nz, _wrap(yaw + dyaw), info

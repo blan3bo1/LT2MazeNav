@@ -57,7 +57,11 @@ class NavEngine:
         self.router = Router()
         self.has_bev = self.net.has_bev
         # layout-matching tracker when the model predicts the top-down layout; appearance-only tracker otherwise
-        self.tracker = GraphTracker(beta=tracker_beta, cell_alpha=0.3) if self.has_bev else PoseTracker(self.router)
+        if self.has_bev and os.environ.get("LT2_TRACKER", "graph") == "hybrid":
+            from .pftrack import HybridTracker
+            self.tracker = HybridTracker(beta=0.012, cell_alpha=0.3)
+        else:
+            self.tracker = GraphTracker(beta=tracker_beta, cell_alpha=0.3) if self.has_bev else PoseTracker(self.router)
         self._thumb = None          # last frame that was used as evidence (tiny grey), to spot unchanged frames
         self._t_ev = None
         self.gate = GuidanceGate(self.router) if self.has_bev else None
@@ -76,9 +80,9 @@ class NavEngine:
             except Exception:  # noqa: BLE001  (no model geometry: draw with the smoothed tracker pose)
                 self.vo = None
         self.refiner = None
-        if use_bevref and self.has_bev:
-            from .bevrefine import BevRefiner
-            self.refiner = BevRefiner()
+        if use_bevref and self.has_bev and os.environ.get("LT2_BEVREF", "1") == "1":
+            from .bevrefine import BevRefiner, FastBevRefiner
+            self.refiner = BevRefiner() if os.environ.get("LT2_REFINER") == "old" else FastBevRefiner()
         self.ref_info = None
         self.aligner = None
         if use_align:
@@ -90,6 +94,13 @@ class NavEngine:
         self.show = ShowHysteresis(on=2, off=4)
         self._blocked_door = None
         self.was_outside = False      # unknown at start-up (the app may start mid-maze): uniform belief
+        self.robust_yaw = None
+        # heading gate: with the driving keys known, the motion model predicts turns and the key-aware gate is best;
+        # without them (offline, or no key capture) the network's own heading history is the better reference
+        self.yaw_mode = os.environ.get("LT2_YAW", "auto")
+        if self.yaw_mode in ("auto", "robust"):
+            from .yawfilter import RobustYaw
+            self.robust_yaw = RobustYaw()
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -121,6 +132,8 @@ class NavEngine:
         self.draw = None
         if self.vo is not None:
             self.vo.reset()
+        if self.robust_yaw is not None:
+            self.robust_yaw.reset()
         self.was_outside = False
 
     def _sync_doors(self):
@@ -156,7 +169,17 @@ class NavEngine:
         self.last_keys = keys               # driving-key duty since the previous frame (None offline / unknown)
         self.last_bev = bev                 # local floor map (camera frame): the autopilot explores with it when lost
         t = time.time() if t is None else t
-        yaw = self._gate_yaw(yaw, t)
+        if hasattr(self.tracker, "yr"):          # the hybrid tracker filters the heading itself
+            pass
+        elif self.robust_yaw is not None and not (self.yaw_mode == "auto" and keys is not None):
+            tr = self.tracker
+            fix = None
+            if bev is not None and tr.pos is not None and tr.confidence >= 0.7 and tr.n >= 4 and tr.floor is not None:
+                fix = (float(tr.pos[0]), float(tr.pos[2]), float(tr.floor))
+            yaw = self.robust_yaw(yaw, t, bev=bev, fix=fix)
+            self.yaw_held = self.robust_yaw.held
+        else:
+            yaw = self._gate_yaw(yaw, t)
         self._zoom_check(canon, t)
         informative = self.frame_informative(canon)
         weight = self.evidence_weight(canon, t) if informative else 0.0
@@ -211,13 +234,20 @@ class NavEngine:
         coasting = (not ok and not relocalized and keys is not None and isinstance(self.smoother, MotionFilter)
                     and self.show.showing and t - getattr(self, "t_good", -1e9) < self.COAST_TIME
                     and getattr(self, "coast_dist", 0.0) < self.COAST_DIST)
+        if coasting and self.COAST_VETO > 0:
+            # the tracker is not just unsure but sure of somewhere else: carrying on would be guidance it disowns
+            snap = self.smoother.snapshot()
+            md = tr.modes(k=1) if hasattr(tr, "modes") else []
+            if snap is not None and md and md[0][3] >= self.COAST_VETO and math.hypot(
+                    md[0][0] - snap["x"][0], md[0][1] - snap["z"][0]) > self.COAST_VETO_DIST:
+                coasting = False
         if coasting:
             sm, d = self.smoother.coast(t, keys)
             coasting = sm is not None
             self.coast_dist = getattr(self, "coast_dist", 0.0) + d
         if not coasting:
             px, pz, pyaw = tr.pos[0], tr.pos[2], tr.yaw
-            if self.refiner is not None and informative and bev is not None:
+            if self.refiner is not None and informative and bev is not None and not getattr(tr, "fine", False):
                 # line the network's local floor layout up with the map: a pose consistent with the walls it sees
                 px, pz, pyaw, self.ref_info = self.refiner.refine(bev, px, pz, pyaw, tr.floor)
             if isinstance(self.smoother, MotionFilter):
@@ -331,6 +361,8 @@ class NavEngine:
 
     COAST_TIME = 6.0    # s of dead reckoning after the last confident fix
     COAST_DIST = 60.0   # studs
+    COAST_VETO = 0.4    # stop coasting once the tracker puts this much weight on one place ...
+    COAST_VETO_DIST = 30.0  # ... this far (studs) from the coasted pose
     PARK_AFTER = 0.5    # s without any driving key (and, at the call site, an unchanging picture): stopped
 
     def _parked(self, keys, t):

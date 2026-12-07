@@ -20,6 +20,8 @@ RM = 4.0             # match grid resolution (studs)
 KR = 16              # kernel radius in match pixels (covers +-64 studs)
 BAND_STEP = 8.0
 BAND_HALF = 12.0
+import os as _os
+FFT_WORKERS = int(_os.environ.get("LT2_FFT_WORKERS", "2"))   # all cores (-1) costs more CPU in total for little gain
 
 
 def _wrap(a):
@@ -45,7 +47,21 @@ class LayoutMatcher:
         self.levels, maps, self.valid = self.levels[keep], maps[keep], self.valid[keep]
         self.nx, self.nz = nx, nz
         self.shape = (nx + 2 * KR + 1, nz + 2 * KR + 1)
-        self.Fm = sfft.rfft2(maps, s=self.shape, axes=(1, 2), workers=-1)
+        # single precision: half the work of double, and far more precise than the layout prediction itself
+        self.maps = maps
+        self._Fm = None
+        # per band: the map cropped to where that band has floor (9% of the full-map work over all bands)
+        self.crops = []
+        for b in range(len(self.levels)):
+            v = self.valid[b]
+            xs, zs = np.flatnonzero(v.any(1)), np.flatnonzero(v.any(0))
+            # positions where a camera can be on this band, widened by the kernel radius: every map pixel any of
+            # their correlations reads
+            x0, x1 = max(int(xs[0]) - KR, 0), min(int(xs[-1]) + 1 + KR, nx)
+            z0, z1 = max(int(zs[0]) - KR, 0), min(int(zs[-1]) + 1 + KR, nz)
+            shp = (sfft.next_fast_len(x1 - x0 + 2 * KR + 1, True), sfft.next_fast_len(z1 - z0 + 2 * KR + 1, True))
+            F = sfft.rfft2(maps[b, x0:x1, z0:z1].astype(np.float32), s=shp, workers=FFT_WORKERS)
+            self.crops.append((x0, x1, z0, z1, shp, F))
         self.any_valid = self.valid.any(0)
         # kernel sampling grid (world offsets of each kernel pixel)
         o = (np.arange(2 * KR + 1) - KR) * RM
@@ -59,20 +75,53 @@ class LayoutMatcher:
 
     def kernel(self, bev_logit, yaw, clip=3.0):
         """World-aligned kernel (2KR+1)^2 of floor log-odds, camera at the centre."""
-        L = np.clip(bev_logit, -clip, clip)
+        L = np.clip(np.asarray(bev_logit, np.float32), -clip, clip)
         L = L.reshape(GRID // 2, 2, GRID // 2, 2).mean((1, 3))  # 4-stud cells
         fwd, right = axes(yaw)
         f = self.kdx * fwd[0] + self.kdz * fwd[1]
         l = self.kdx * right[0] + self.kdz * right[1]
         r4 = (FWD1 - f) / (2 * RES) - 0.5
         c4 = (l - LAT0) / (2 * RES) - 0.5
-        return map_coordinates(L, [r4, c4], order=1, mode="constant", cval=0.0)
+        return map_coordinates(L, [r4, c4], order=1, mode="constant", cval=0.0).astype(np.float32)
+
+    @property
+    def Fm(self):
+        """Full-map transform of every band (only for the full-map score_bands / score; built on first use)."""
+        if self._Fm is None:
+            self._Fm = sfft.rfft2(self.maps.astype(np.float32), s=self.shape, axes=(1, 2), workers=FFT_WORKERS)
+        return self._Fm
+
+    def node_groups(self, band, px, pz):
+        """Precomputed lookup for score_nodes: per band, (node indices, crop-relative px, pz) of the nodes on it."""
+        groups = []
+        for b, (x0, x1, z0, z1, _, _) in enumerate(self.crops):
+            idx = np.flatnonzero(band == b)
+            ok = (px[idx] >= x0) & (px[idx] < x1) & (pz[idx] >= z0) & (pz[idx] < z1) & self.valid[b, px[idx], pz[idx]]
+            idx = idx[ok]
+            groups.append((idx, px[idx] - x0 + KR, pz[idx] - z0 + KR))
+        return groups
+
+    def score_nodes(self, bev_logit, yaw, groups, n):
+        """score_bands(...)[band, px, pz] for every node, computed band by band on the cropped maps; -inf where a
+        camera can't be."""
+        K = self.kernel(bev_logit, yaw)[::-1, ::-1]
+        out = np.full(n, -np.inf, np.float32)
+        fk = {}
+        for (x0, x1, z0, z1, shp, F), (idx, ix, iz) in zip(self.crops, groups):
+            if not len(idx):
+                continue
+            Fk = fk.get(shp)
+            if Fk is None:
+                Fk = fk[shp] = sfft.rfft2(K, s=shp, workers=FFT_WORKERS)
+            S = sfft.irfft2(F * Fk, s=shp, workers=FFT_WORKERS)
+            out[idx] = S[ix, iz]
+        return out
 
     def score_bands(self, bev_logit, yaw):
         """Correlation score for every (height band, x, z): (B, nx, nz); -inf where a camera can't be."""
         K = self.kernel(bev_logit, yaw)
-        Fk = sfft.rfft2(K[::-1, ::-1], s=self.shape, workers=-1)
-        S = sfft.irfft2(self.Fm * Fk[None], s=self.shape, axes=(1, 2), workers=-1)
+        Fk = sfft.rfft2(K[::-1, ::-1], s=self.shape, workers=FFT_WORKERS)
+        S = sfft.irfft2(self.Fm * Fk[None], s=self.shape, axes=(1, 2), workers=FFT_WORKERS)
         S = S[:, KR: KR + self.nx, KR: KR + self.nz]
         return np.where(self.valid, S, -np.inf)
 
@@ -81,8 +130,8 @@ class LayoutMatcher:
         Also returns the best height band index per position."""
         K = self.kernel(bev_logit, yaw)
         # correlation S(p) = sum_u K(u) M(p+u)  ==  convolution with the flipped kernel
-        Fk = sfft.rfft2(K[::-1, ::-1], s=self.shape, workers=-1)
-        S = sfft.irfft2(self.Fm * Fk[None], s=self.shape, axes=(1, 2), workers=-1)
+        Fk = sfft.rfft2(K[::-1, ::-1], s=self.shape, workers=FFT_WORKERS)
+        S = sfft.irfft2(self.Fm * Fk[None], s=self.shape, axes=(1, 2), workers=FFT_WORKERS)
         S = S[:, KR: KR + self.nx, KR: KR + self.nz]  # S[c] = C[c + KR]
         S = np.where(self.valid, S, -np.inf)
         band = S.argmax(0)
