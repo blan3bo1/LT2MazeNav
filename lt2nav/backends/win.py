@@ -141,32 +141,33 @@ class WindowCapture:
         self.t_frame = 0.0
         self.closed = False
         self.error = None
-        cap = None
-        for border in (False, None):          # turning the yellow border off needs Windows 11 / recent Windows 10
+        self.control = None
+        # turning the yellow border off and limiting the frame rate both need Windows 11 / recent Windows 10
+        # (Windows Server 2022 and older Windows 10 refuse them when the capture starts): fall back step by step
+        for border, interval in ((False, 30), (None, 30), (None, None)):
             try:
                 cap = WindowsCapture(cursor_capture=False, draw_border=border, window_hwnd=int(hwnd),
-                                     minimum_update_interval=30)
+                                     minimum_update_interval=interval)
+                cap.event(self.on_frame_arrived)
+                cap.event(self.on_closed)
+                self.control = cap.start_free_threaded()
                 break
             except Exception as e:  # noqa: BLE001
                 self.error = e
-        if cap is None:
+        if self.control is None:
             raise RuntimeError(f"Windows Graphics Capture unavailable: {self.error}")
 
-        @cap.event
-        def on_frame_arrived(frame, control):
-            if self.closed:
-                control.stop()
-                return
-            buf = frame.frame_buffer
-            with self.lock:
-                self.frame = np.array(buf[:, :, :3])       # copy: the buffer is reused for the next frame
-                self.t_frame = time.time()
+    def on_frame_arrived(self, frame, control):
+        if self.closed:
+            control.stop()
+            return
+        buf = frame.frame_buffer
+        with self.lock:
+            self.frame = np.array(buf[:, :, :3])       # copy: the buffer is reused for the next frame
+            self.t_frame = time.time()
 
-        @cap.event
-        def on_closed():
-            self.closed = True
-
-        self.control = cap.start_free_threaded()
+    def on_closed(self):
+        self.closed = True
 
     def latest(self, max_age=1.0):
         with self.lock:

@@ -18,3 +18,6 @@ build/
 dist/
 *.f16.safetensors
 *.f16.onnx
+
+# per-user settings (written next to the code when run from source)
+settings.json
