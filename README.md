@@ -6,7 +6,7 @@ using whichever maze door is open today. An optional **autopilot** drives the ca
 No game memory is read: everything comes from the picture on screen.
 
 > [!WARNING]
-> **Early release (0.1), not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
+> **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
 > the Windows and Linux versions build and pass automated checks but haven't been tried against the real game yet.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
