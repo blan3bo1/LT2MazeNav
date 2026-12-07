@@ -265,13 +265,10 @@ class MotionFilter:
 
     NAMES = ("yaw", "pitch", "height", "x", "z", "floor")
 
-    # max_corr: a correction never moves the drawn pose faster than 60 studs/s (+1 stud per frame), so a jump of
-    # the tracked position glides over a few frames instead of teleporting the arrows. (Heavier smoothing via the
-    # noise terms looked calmer in hindsight metrics but lagged ~1.3 studs behind the car: tools/eval_filter.py.)
     def __init__(self, sd_yaw=math.radians(3.0), sd_along=3.0, sd_lat=1.5, cam_lag=0.35, tau_w=0.3, tau_v=0.8,
                  q_w_drive=0.5, q_w_steer=1.5, q_w_free=6.0, q_a_drive=10.0, q_l_drive=5.0, q_free=30.0,
                  q_park=0.05, park_after=0.4, gain0=-1.0, top0=16.0, gate=3.0, reset_after=3, coast_tau=1.5,
-                 motion=None, max_corr=60.0):
+                 motion=None):
         self.sd_yaw, self.sd_along, self.sd_lat = sd_yaw, sd_along, sd_lat
         self.cam_lag, self.tau_w, self.tau_v = cam_lag, tau_w, tau_v
         self.q_w_drive, self.q_w_steer, self.q_w_free = q_w_drive, q_w_steer, q_w_free
@@ -279,7 +276,6 @@ class MotionFilter:
         self.park_after, self.gate, self.reset_after = park_after, gate, reset_after
         self.gain, self.top = gain0, top0
         self.coast_tau = coast_tau
-        self.max_corr = max_corr      # studs/s: cap on how fast a correction may move the drawn pose (0: none)
         # how the keys move the car: the "hand" rules (gain / top speed re-learned online for whatever car is driven)
         # or, experimentally, the "learned" model (models/motion.npz, tools/train_motion.py: better open-loop dead
         # reckoning on the pickup it was trained on, but it can't adapt to another car). LT2_MOTION=learned to try it.
@@ -437,12 +433,7 @@ class MotionFilter:
                 Rm = Rm * (m2 / (self.gate ** 2 * 2))
                 S = H @ self.PP @ H.T + Rm
             K = self.PP @ H.T @ np.linalg.inv(S)
-            dP = K @ inn
-            step = float(np.hypot(dP[0], dP[1]))
-            lim = self.max_corr * dt + 1.0
-            if self.max_corr > 0 and step > lim:
-                dP = dP * (lim / step)      # glide onto a far-off measurement over a few frames, never teleport
-            self.P = self.P + dP
+            self.P = self.P + K @ inn
             self.PP = (np.eye(4) - K @ H) @ self.PP
             self.n_out_y = self.n_out_y + 1 if out_y else 0
             self.n_out_p = self.n_out_p + 1 if out_p else 0
