@@ -47,7 +47,7 @@ exe = EXE(
     exclude_binaries=True,
     name="LT2MazeNav",
     console=False,
-    strip=not (mac or win),          # Linux: strip debug symbols from the bundled libraries
+    strip=False,                     # stripping breaks auditwheel-patched wheel libraries (SciPy's OpenBLAS)
     upx=False,
     target_arch=None,
 )
