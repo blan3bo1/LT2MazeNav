@@ -23,13 +23,16 @@ cp "$BG_SRC" "$STAGE/.background/bg.png"
 hdiutil create -volname "$VOL" -srcfolder "$STAGE" -ov -format UDRW "$RW" >/dev/null
 
 # Mount and style
-MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$RW" | awk '/Volumes/ {print substr($0, index($0,$3)); exit}')"
-[[ -n "$MOUNT_DIR" ]] || { echo "failed to mount"; exit 1; }
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW")"
+MOUNT_DIR="$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+DEV="$(echo "$ATTACH_OUT" | awk '/^\/dev\// {print $1; exit}')"
+[[ -n "$MOUNT_DIR" ]] || { echo "failed to mount: $ATTACH_OUT"; exit 1; }
+echo "Mounted: $MOUNT_DIR ($DEV)"
 
-# Give Finder a moment
-sleep 2
+# Give Finder a moment to notice the volume
+sleep 3
 
-osascript <<OSA || true
+osascript <<OSA
 tell application "Finder"
   tell disk "$VOL"
     open
@@ -37,23 +40,29 @@ tell application "Finder"
     set toolbar visible of container window to false
     set statusbar visible of container window to false
     set bounds of container window to {120, 120, 780, 520}
-    set theViewOptions to icon view options of container window
-    set arrangement of theViewOptions to not arranged
-    set icon size of theViewOptions to 112
-    set text size of theViewOptions to 13
+    set opts to the icon view options of container window
+    set arrangement of opts to not arranged
+    set icon size of opts to 128
+    set text size of opts to 14
     try
-      set background picture of theViewOptions to file ".background:bg.png"
+      set background picture of opts to (POSIX file "$MOUNT_DIR/.background/bg.png" as alias)
     end try
-    set position of item "LT2 Maze Nav.app" of container window to {170, 205}
-    set position of item "Applications" of container window to {490, 205}
+    set position of item "LT2 Maze Nav.app" of container window to {175, 210}
+    set position of item "Applications" of container window to {495, 210}
+    update without registering applications
+    delay 2
     close
     open
     update without registering applications
-    delay 1
+    delay 2
     close
   end tell
 end tell
 OSA
+
+# ensure Finder writes .DS_Store
+sleep 2
+sync
 
 # Finalize
 sync
