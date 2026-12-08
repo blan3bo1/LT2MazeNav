@@ -5,7 +5,7 @@
 Same behaviour as the macOS app (overlay_app.py): a transparent, click-through, always-on-top window follows
 the Roblox game area and draws the AR arrows; a second small window draws the HUD (turn-by-turn box, minimap, big
 map; lt2nav/hud.py) and takes clicks without ever taking focus from Roblox. A tray icon menu picks the destination,
-model, autopilot, display options, pause, quit; F8 toggles the autopilot and pressing a driving key yourself takes
+autopilot, display options, pause, quit; F8 toggles the autopilot and pressing a driving key yourself takes
 over. The shared work happens in worker.Worker.
 """
 import argparse
@@ -21,12 +21,11 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontMetricsF, 
 from PySide6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from .backends import current
-from .hud import Hud
-from .modelstore import MODELS, active_model
+from .hud import CORNERS, OPACITIES, Hud
 from .settings import Settings
 from .paths import LOGS
 from .worker import Worker, shutdown_and_exit
-from .world import DESTINATIONS, WAYPOINT
+from .world import DESTINATIONS, PLACE_CATS, WAYPOINT
 
 TAKEOVER_KEYS = ("w", "a", "s", "d", "up", "down", "left", "right", "space")
 
@@ -283,7 +282,7 @@ class HudWindow(QWidget):
         for k, png in self.worker.images.items():
             if self._img_src.get(k) is not png:
                 self._img_src[k] = png
-                self.images[k] = QImage.fromData(png, "PNG")
+                self.images[k] = QImage.fromData(png)        # PNG or JPEG
 
     def place(self, game_native, game_logical_w, region, capture_visible):
         """game_native: game area (native px); region: HUD rect in overlay (logical) coordinates."""
@@ -307,13 +306,33 @@ class HudWindow(QWidget):
             self.setGeometry(int(round(x)), int(round(y)), int(round(rw * k / dpr)), int(round(rh * k / dpr)))
         self.scale_k = self.width() / max(1.0, rw)
 
+    def _hud_point(self, ev):
+        k = getattr(self, "scale_k", 1.0)
+        pos = ev.position()
+        return self.origin[0] + pos.x() / k, self.origin[1] + pos.y() / k
+
     def mousePressEvent(self, ev):
         if ev.button() != Qt.LeftButton:
             return
-        k = getattr(self, "scale_k", 1.0)
-        pos = ev.position()
-        self.hud.click(self.origin[0] + pos.x() / k, self.origin[1] + pos.y() / k)
+        self.hud.press(*self._hud_point(ev))
         self.update()
+
+    def mouseMoveEvent(self, ev):
+        if ev.buttons() & Qt.LeftButton:
+            self.hud.drag(*self._hud_point(ev))
+            self.update()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() != Qt.LeftButton:
+            return
+        self.hud.release(*self._hud_point(ev))
+        self.update()
+
+    def wheelEvent(self, ev):
+        d = ev.angleDelta().y() / 120.0 or ev.pixelDelta().y() / 30.0       # wheel notches (or trackpad pixels)
+        if d:
+            self.hud.scroll(*self._hud_point(ev), float(d))
+            self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -350,6 +369,7 @@ class App:
         self.worker = Worker(self.be, args.dest, args.door, args.fps, debug=args.debug,
                              stream_visible=self.settings["stream_visible"])
         self.worker.auto_panel = self.settings["auto_stats_panel"]
+        self.worker.zoom = self.settings["camera_zoom"]
         self.worker.start()
         self.overlay = Overlay(self.worker, self.be)
         self.overlay.show_arrows = self.settings["show_arrows"]
@@ -389,10 +409,17 @@ class App:
         m.aboutToShow.connect(self.refresh_menu)
         self.dest_group = QActionGroup(m)
         self.dest_actions = {}
+        subs = {c: QMenu(c, m) for c in PLACE_CATS}
         for k, d in list(DESTINATIONS.items()) + [(WAYPOINT, {"label": "Waypoint (set on the map)"})]:
+            c = d.get("cat")
             a = QAction(d["label"], m, checkable=True)
             a.triggered.connect(lambda _=False, k=k: self.worker.set_dest(k))
-            self.dest_group.addAction(a); m.addAction(a); self.dest_actions[k] = a
+            self.dest_group.addAction(a); (subs[c] if c in subs else m).addAction(a); self.dest_actions[k] = a
+            if k == "entrance":
+                m.addSeparator()
+                for sm in subs.values():
+                    m.addMenu(sm)
+                m.addSeparator()
         a = QAction("Open map…", m)
         a.triggered.connect(lambda: setattr(self.hud, "big_open", True))
         m.addAction(a)
@@ -400,9 +427,6 @@ class App:
         self.clear_wp_action.triggered.connect(self.worker.clear_waypoint)
         m.addAction(self.clear_wp_action)
         m.addSeparator()
-        a = QAction("I'm at the maze entrance (reset position)", m)
-        a.triggered.connect(self.reset_entrance)
-        m.addAction(a)
         self.ap_action = QAction("Autopilot (F8)", m, checkable=True)
         self.ap_action.triggered.connect(lambda _=False: self.toggle_autopilot())
         m.addAction(self.ap_action)
@@ -425,14 +449,19 @@ class App:
         a = QAction("Open Roblox debug stats for exact position (Shift+F3)", dm, checkable=True)
         a.triggered.connect(lambda on: self.set_setting("auto_stats_panel", on))
         dm.addAction(a); self.display_actions["auto_stats_panel"] = a
-        mm = m.addMenu("Model")
-        gm = QActionGroup(mm)
-        cur = active_model()
-        for k, (label, *_r) in MODELS.items():
-            a = QAction(label, mm, checkable=True)
-            a.setChecked(k == cur)
-            a.triggered.connect(lambda _=False, k=k: self.worker.set_model(k))
-            gm.addAction(a); mm.addAction(a)
+        dm.addSeparator()
+        self.corner_actions, self.opacity_actions, self.zoom_actions = {}, {}, {}
+        for title, choices, key, conv, store in (
+                ("Map position", list(zip(CORNERS, ("Bottom right", "Bottom left", "Top right", "Top left"))),
+                 "hud_corner", str, self.corner_actions),
+                ("Map opacity", list(OPACITIES), "hud_opacity", float, self.opacity_actions),
+                ("Camera distance (scroll zoom)", [("close", "Close"), ("normal", "Normal"), ("far", "Far (Roblox's default)")], "camera_zoom", str, self.zoom_actions)):
+            sm = dm.addMenu(title)
+            g = QActionGroup(sm)
+            for val, name in choices:
+                a = QAction(name, sm, checkable=True)
+                a.triggered.connect(lambda _=False, key=key, val=val, conv=conv: self.pick_setting(key, conv(val)))
+                g.addAction(a); sm.addAction(a); store[val] = a
         m.addSeparator()
         self.pause_action = QAction("Pause", m, checkable=True)
         self.pause_action.triggered.connect(lambda on: setattr(self.worker, "paused", on))
@@ -452,6 +481,17 @@ class App:
         self.clear_wp_action.setEnabled(has_wp)
         for key, a in self.display_actions.items():
             a.setChecked(bool(self.settings[key]) or (key == "stream_visible" and sys.platform.startswith("linux")))
+        for c, a in self.corner_actions.items():
+            a.setChecked(self.settings["hud_corner"] == c)
+        for o, a in self.opacity_actions.items():
+            a.setChecked(abs(self.settings["hud_opacity"] - o) < 0.01)
+        for z, a in self.zoom_actions.items():
+            a.setChecked(self.settings["camera_zoom"] == z)
+
+    def pick_setting(self, key, val):
+        self.settings[key] = val
+        if key == "camera_zoom":
+            self.worker.set_zoom(val)
 
     def set_setting(self, key, on):
         self.settings[key] = bool(on)
@@ -461,10 +501,6 @@ class App:
             self.worker.set_stream_visible(on)
         elif key == "auto_stats_panel":
             self.worker.auto_panel = bool(on)
-
-    def reset_entrance(self):
-        if self.worker.engine is not None:
-            self.worker.reset_request = True
 
     def toggle_autopilot(self):
         ap = self.worker.autopilot

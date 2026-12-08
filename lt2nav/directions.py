@@ -42,8 +42,9 @@ def classify(deg):
 
 
 class Directions:
-    def __init__(self, router):
+    def __init__(self, router, roads=None):
         self.router = router
+        self.roads = roads             # outside the cave: the road graph (worldroute.RoadGraph)
         self._ways = {}
         self._A = None
 
@@ -85,16 +86,24 @@ class Directions:
         return n
 
     def is_choice(self, p, turn_deg):
-        """Worth announcing: a junction, or a clear turn (60°+) in an open room."""
-        node = self.router.nearest_node(np.asarray(p, float), max_dist=8.0)
+        """Worth announcing: a junction, or a clear turn (60°+) in an open room. Outside the cave: a road junction,
+        or a clear turn off the road (across open ground)."""
+        from .worldroute import in_cave
+        p = np.asarray(p, float)
+        if self.roads is not None and not in_cave(p):
+            if self.roads.junction_near(p, 25.0):
+                return True
+            return abs(turn_deg) >= 60 and not self.roads.near_road(p, 12.0)
+        node = self.router.nearest_node(p, max_dist=8.0)
         if node is None:
             return True
         w = self.ways_out(node)
         return w >= 3 or (w == 0 and abs(turn_deg) >= 60)
 
     # -------------------------------------------------------------------------------- manoeuvres
-    def next_maneuver(self, route, remaining=None, dest_label="destination"):
-        """{"kind", "text", "dist"} for the route ahead (dist = studs to the manoeuvre), or None."""
+    def next_maneuver(self, route, remaining=None, dest_label="destination", ferry=None):
+        """{"kind", "text", "dist"} for the route ahead (dist = studs to the manoeuvre), or None. ferry: (i0, i1)
+        route indices of a ferry crossing ahead."""
         if route is None or len(route) < 3:
             return None
         p = np.asarray(route, float)
@@ -104,6 +113,13 @@ class Directions:
         arrive = {"kind": "arrive", "text": f"Arrive at {dest_label}", "dist": total}
         if s[-1] < 1.0:
             return arrive
+        if ferry is not None:
+            i0, i1 = ferry
+            if i0 <= 0:
+                return {"kind": "ferry", "text": "Ride the ferry across", "dist": float(s[min(i1, len(s) - 1)])}
+            fer = {"kind": "ferry", "text": "Take the ferry", "dist": float(s[min(i0, len(s) - 1)])}
+            m = self.next_maneuver(p[:i0 + 1], None, "the ferry dock")
+            return fer if m is None or m["kind"] == "arrive" else m
         h = _headings(p[:, [0, 2]])
         n = len(h)
         i = 0

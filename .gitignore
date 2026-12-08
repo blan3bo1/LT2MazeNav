@@ -21,3 +21,9 @@ dist/
 
 # per-user settings (written next to the code when run from source)
 settings.json
+# leftovers of the removed pose network (0.3 and earlier)
+models/
+data/cells.npz
+data/floormap.npz
+data/drives.json
+data/drives_meta.json

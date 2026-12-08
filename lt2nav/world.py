@@ -1,7 +1,6 @@
 """Static world knowledge: start/destination points, door schedule, cached nav graphs."""
 import time
 from functools import lru_cache
-from pathlib import Path
 import numpy as np
 
 from .voxel import load_parts, voxelize, is_blockade, blockade_id
@@ -12,10 +11,26 @@ from .paths import RES as ROOT, CACHE  # noqa: E402  (ROOT = read-only resources
 # Surface point at the top of the Tropics sand ramp that leads into the cave.
 ENTRANCE = (5150.0, -17.0, 420.0)
 DESTINATIONS = {
-    "cavern": {"label": "Cavecrawler Cavern", "pos": (3320.0, -228.0, 491.0)},
-    "fineart": {"label": "Fine Arts Shop", "pos": (5256.0, -168.0, 720.0)},
-    "entrance": {"label": "Maze entrance", "pos": ENTRANCE},   # the way back out
+    "cavern": {"label": "Cavecrawler Cavern", "pos": (3320.0, -228.0, 491.0), "cat": "Maze"},
+    "fineart": {"label": "Fine Arts Shop", "pos": (5256.0, -168.0, 720.0), "cat": "Maze"},
+    "entrance": {"label": "Maze entrance", "pos": ENTRANCE, "cat": "Maze"},   # the way back out
 }
+# The rest of Lumberland: the markers of the wiki's interactive map (data/world_places.json, made by
+# tools/georef_wikimap.py). Keys are "p:<name>".
+PLACE_CATS = ("Shops", "Regions", "Structures", "Landforms", "Caves", "Oddities", "People")
+
+
+def _load_places():
+    import json
+    f = ROOT / "data" / "world_places.json"
+    if not f.exists():
+        return
+    for d in json.loads(f.read_text()):
+        key = "p:" + "".join(c if c.isalnum() else "_" for c in d["label"].lower()).strip("_")
+        DESTINATIONS.setdefault(key, {"label": d["label"], "pos": tuple(d["pos"]), "cat": d["cat"]})
+
+
+_load_places()
 # A point picked on the map (added to DESTINATIONS while set; see Worker.set_waypoint).
 WAYPOINT = "waypoint"
 

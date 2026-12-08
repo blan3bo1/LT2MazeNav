@@ -3,11 +3,12 @@
   .venv/bin/python -m lt2nav.overlay_app [--dest fineart|cavern] [--door N] [--fps 8]
 
 A transparent, click-through window follows the Roblox game window and draws the AR arrows. A worker thread grabs
-the game frame, runs the pose model + tracker + router (NavEngine) and hands the resulting shapes to the view.
+the game frame, reads the exact position from Roblox's debug stats, plans the route and fits the camera (NavEngine),
+and hands the resulting shapes to the view.
 A second, small non-activating panel draws the HUD (turn-by-turn box, minimap, big map; lt2nav/hud.py): it takes
 clicks without activating this app, so Roblox keeps keyboard focus.
-Menu-bar item "LT2 Nav": destination / waypoint, map, autopilot, display options, model, pause, quit.
-The route is drawn at display rate (30 Hz) from the smoothed pose, extrapolated between tracker updates.
+Menu-bar item "LT2 Nav": destination / waypoint, map, autopilot, display options, pause, quit.
+The route is drawn at display rate (30 Hz) from the camera pose, extrapolated between updates.
 Autopilot: F8 or the menu toggles it; pressing W/A/S/D/arrows/space yourself takes over (turns it off).
 """
 import argparse
@@ -26,11 +27,11 @@ from AppKit import (NSEvent, NSEventMaskKeyDown, NSApplication, NSWindow, NSPane
 from Foundation import NSObject, NSTimer, NSMakeRect, NSMakePoint, NSData
 
 from .backends import mac as backend
-from .hud import Hud
+from .hud import CORNERS, OPACITIES, Hud
 from .paths import LOGS
 from .settings import Settings
 from .worker import Worker, shutdown_and_exit
-from .world import DESTINATIONS, WAYPOINT
+from .world import DESTINATIONS, PLACE_CATS, WAYPOINT
 
 NSWindowStyleMaskNonactivatingPanel = 1 << 7
 NSImageInterpolationHigh = 3
@@ -178,14 +179,38 @@ class HudView(NSView):
                 self._img_src[k] = png
                 self.images[k] = NSImage.alloc().initWithData_(NSData.dataWithBytes_length_(png, len(png)))
 
-    def mouseDown_(self, ev):
+    @objc.python_method
+    def _hud_point(self, ev):
+        p = self.convertPoint_fromView_(ev.locationInWindow(), None)
+        return self.origin[0] + p.x, self.origin[1] + p.y
+
+    @objc.python_method
+    def _send(self, fn, ev, *args):
         try:
-            p = self.convertPoint_fromView_(ev.locationInWindow(), None)
             if self.hud is not None:
-                self.hud.click(self.origin[0] + p.x, self.origin[1] + p.y)
+                x, y = self._hud_point(ev)
+                getattr(self.hud, fn)(x, y, *args)
                 self.setNeedsDisplay_(True)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+
+    def mouseDown_(self, ev):
+        self._send("press", ev)
+
+    def mouseDragged_(self, ev):
+        self._send("drag", ev)
+
+    def mouseUp_(self, ev):
+        self._send("release", ev)
+
+    def scrollWheel_(self, ev):
+        # a wheel notch is ~1 line; a trackpad gives precise pixel deltas (scale them down to notches)
+        dy = ev.scrollingDeltaY() / 30.0 if ev.hasPreciseScrollingDeltas() else ev.deltaY()
+        if dy:
+            self._send("scroll", ev, float(dy))
+
+    def magnifyWithEvent_(self, ev):                    # trackpad pinch
+        self._send("zoom_big", ev, 1.0 + float(ev.magnification()))
 
     def drawRect_(self, rect):
         NSColor.clearColor().set()
@@ -274,7 +299,7 @@ class AppDelegate(NSObject):
         return self
 
     def applicationShouldTerminate_(self, _):
-        """Every quit path (menu, Cmd-Q, logout) ends here: exit without the teardown that crashes torch."""
+        """Every quit path (menu, Cmd-Q, logout) ends here: exit at once, without a slow teardown."""
         shutdown_and_exit(getattr(self, "worker", None))
         return 1   # NSTerminateNow (not reached)
 
@@ -283,6 +308,7 @@ class AppDelegate(NSObject):
         self.settings = Settings()
         self.worker = Worker(backend, a.dest, a.door, a.fps, debug=a.debug, stream_visible=self.settings["stream_visible"])
         self.worker.auto_panel = self.settings["auto_stats_panel"]
+        self.worker.zoom = self.settings["camera_zoom"]
         self.worker.start()
         behaviour = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary
                      | NSWindowCollectionBehaviorStationary)
@@ -341,14 +367,27 @@ class AppDelegate(NSObject):
         m = NSMenu.alloc().init()
         m.setDelegate_(self)
         self.dest_items = {}
+        subs = {}
+        for c in PLACE_CATS:
+            sm = NSMenu.alloc().init()
+            sm.setAutoenablesItems_(False)
+            top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(c, None, "")
+            top.setSubmenu_(sm)
+            subs[c] = (top, sm)
         for k, d in list(DESTINATIONS.items()) + [(WAYPOINT, {"label": "Waypoint (set on the map)"})]:
-            it = self._item(m, d["label"], "pickDest:")
+            c = d.get("cat")
+            it = self._item(subs[c][1] if c in subs else m, d["label"], "pickDest:")
             it.setRepresentedObject_(k)
             self.dest_items[k] = it
+            if k == "entrance":
+                m.addItem_(NSMenuItem.separatorItem())
+                for top, sm in subs.values():
+                    if sm.numberOfItems():
+                        m.addItem_(top)
+                m.addItem_(NSMenuItem.separatorItem())
         self._item(m, "Open map…", "openMap:")
         self.clear_wp_item = self._item(m, "Clear waypoint", "clearWaypoint:")
         m.addItem_(NSMenuItem.separatorItem())
-        self._item(m, "I'm at the maze entrance (reset position)", "resetEntrance:")
         self.ap_item = self._item(m, "Autopilot (F8)", "toggleAutopilot:")
         m.addItem_(NSMenuItem.separatorItem())
         dm = NSMenu.alloc().init()
@@ -364,17 +403,22 @@ class AppDelegate(NSObject):
             it = self._item(dm, label, "toggleSetting:")
             it.setRepresentedObject_(key)
             self.display_items[key] = it
+        dm.addItem_(NSMenuItem.separatorItem())
+        self.corner_items, self.opacity_items, self.zoom_items = {}, {}, {}
+        for title, choices, action, store in (
+                ("Map position", [(c, n) for c, n in zip(CORNERS, ("Bottom right", "Bottom left", "Top right", "Top left"))],
+                 "pickCorner:", self.corner_items),
+                ("Map opacity", list(OPACITIES), "pickOpacity:", self.opacity_items),
+                ("Camera distance (scroll zoom)", [("close", "Close"), ("normal", "Normal"), ("far", "Far (Roblox's default)")], "pickZoom:", self.zoom_items)):
+            sm = NSMenu.alloc().init()
+            for val, name in choices:
+                it = self._item(sm, name, action)
+                it.setRepresentedObject_(val)
+                store[val] = it
+            sub = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+            sub.setSubmenu_(sm); dm.addItem_(sub)
         top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Display", None, "")
         top.setSubmenu_(dm); m.addItem_(top)
-        from .modelstore import MODELS
-        mm = NSMenu.alloc().init()
-        self.model_items = {}
-        for k, (label, *_r) in MODELS.items():
-            it = self._item(mm, label, "pickModel:")
-            it.setRepresentedObject_(k)
-            self.model_items[k] = it
-        top = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Model", None, "")
-        top.setSubmenu_(mm); m.addItem_(top)
         m.addItem_(NSMenuItem.separatorItem())
         self.pause_item = self._item(m, "Pause", "togglePause:")
         m.addItem_(NSMenuItem.separatorItem())
@@ -395,12 +439,14 @@ class AppDelegate(NSObject):
         self.clear_wp_item.setEnabled_(has_wp)
         for key, it in self.display_items.items():
             it.setState_(1 if self.settings[key] else 0)
+        for c, it in self.corner_items.items():
+            it.setState_(1 if self.settings["hud_corner"] == c else 0)
+        for o, it in self.opacity_items.items():
+            it.setState_(1 if abs(self.settings["hud_opacity"] - o) < 0.01 else 0)
+        for z, it in self.zoom_items.items():
+            it.setState_(1 if self.settings["camera_zoom"] == z else 0)
         self.pause_item.setState_(1 if self.worker.paused else 0)
         self.ap_item.setState_(1 if self.worker.autopilot.enabled else 0)
-        from .modelstore import active_model
-        cur = self.worker.model_request or active_model()
-        for k, it in self.model_items.items():
-            it.setState_(1 if k == cur else 0)
 
     def toggleSetting_(self, sender):
         key = sender.representedObject()
@@ -413,16 +459,25 @@ class AppDelegate(NSObject):
             self.worker.auto_panel = on
         self.refresh_menu()
 
+    def pickCorner_(self, sender):
+        self.settings["hud_corner"] = str(sender.representedObject())
+        self.refresh_menu()
+
+    def pickOpacity_(self, sender):
+        self.settings["hud_opacity"] = float(sender.representedObject())
+        self.refresh_menu()
+
+    def pickZoom_(self, sender):
+        self.settings["camera_zoom"] = str(sender.representedObject())
+        self.worker.set_zoom(self.settings["camera_zoom"])
+        self.refresh_menu()
+
     def openMap_(self, _):
         self.hud.big_open = True
 
     def clearWaypoint_(self, _):
         self.worker.clear_waypoint()
         self.refresh_menu()
-
-    def resetEntrance_(self, _):
-        if self.worker.engine is not None:
-            self.worker.reset_request = True
 
     def toggleAutopilot_(self, _):
         ap = self.worker.autopilot
@@ -449,10 +504,6 @@ class AppDelegate(NSObject):
                 self.hud.big_open = False
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-
-    def pickModel_(self, sender):
-        self.worker.set_model(sender.representedObject())
-        self.refresh_menu()
 
     def pickDest_(self, sender):
         self.worker.set_dest(sender.representedObject())

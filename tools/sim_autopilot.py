@@ -1,10 +1,10 @@
 """Closed-loop test of the autopilot controller on real maze routes with a simple car model.
 
 The 'game' is a kinematic bicycle car driven by the same W/A/S/D duty cycles the autopilot would press; the
-controller sees what it would see live: a smoothed camera pose (camera ~12 studs behind, heading lagging the
-car like Roblox's vehicle camera) arriving ~6 times a second, 0.2 s late, with noise.
+controller sees what it would see live: the character's position from Roblox's debug stats (two decimals) arriving
+~12 times a second, ~0.1 s late, and the engine's travel heading worked out from those positions.
 
-  python tools/sim_autopilot.py [--trials 6] [--noise 3]
+  python tools/sim_autopilot.py [--trials 6] [--noise 0.01]
 Reports per trial: reached destination?, time, mean/max distance from the route, closest approach to a wall.
 """
 import argparse, math, sys
@@ -14,20 +14,20 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lt2nav.autopilot import Autopilot, PERIOD  # noqa: E402
 from lt2nav.router import Router  # noqa: E402
-from lt2nav.stabilize import PoseSmoother, RouteAnchor  # noqa: E402
+from lt2nav.vehcam import VehicleCam  # noqa: E402
+from lt2nav.engine import NavEngine  # noqa: E402
+from lt2nav.stabilize import OneEuro, RouteAnchor  # noqa: E402
 from lt2nav.world import ENTRANCE, DESTINATIONS  # noqa: E402
 
 ap_ = argparse.ArgumentParser()
 ap_.add_argument("--trials", type=int, default=6)
-ap_.add_argument("--noise", type=float, default=3.0, help="position noise (studs, 1 sigma)")
-ap_.add_argument("--yaw_noise", type=float, default=2.0)
-ap_.add_argument("--latency", type=float, default=0.2)
-ap_.add_argument("--rate", type=float, default=6.0)
+ap_.add_argument("--noise", type=float, default=0.01, help="position noise (studs, 1 sigma)")
+ap_.add_argument("--latency", type=float, default=0.1)
+ap_.add_argument("--rate", type=float, default=12.0)
 ap_.add_argument("--max_time", type=float, default=150.0)
 ap_.add_argument("--seed", type=int, default=0)
 ap_.add_argument("--trace", action="store_true")
 ap_.add_argument("--only", type=int, default=-1)
-ap_.add_argument("--cam_lag", type=float, default=0.35, help="vehicle-camera heading time constant (s)")
 ap_.add_argument("--accel", type=str, default="1.0", help="car acceleration scale(s), e.g. 0.4,1,2.5 (LT2: framerate-dependent)")
 a = ap_.parse_args()
 rng = np.random.default_rng(a.seed)
@@ -39,9 +39,16 @@ _tree = cKDTree(router.xyz * [1, 0.85, 1])   # ~3.5 studs of vertical reach: ste
 
 
 class FakeEngine:
+    """The engine's motion bits (travel heading and the vehicle camera's car heading from the positions), without
+    the screen."""
+    _motion = NavEngine._motion
+    car_heading = NavEngine.car_heading
+
     def __init__(self):
-        self.smoother = PoseSmoother()
         self.anchor = RouteAnchor(router)
+        self.heading = OneEuro(min_cutoff=2.0, beta=0.3, angle=True)
+        self._hist, self.vel, self.still = [], np.zeros(3), True
+        self.vcam = VehicleCam()
 
 
 def nearest_clear(p):
@@ -68,7 +75,7 @@ def trial(start, door, dest, accel=1.0):
     y = full[0][1]
     d0 = full[min(5, len(full) - 1)] - full[0]
     head = math.atan2(-d0[0], -d0[2])          # Roblox yaw: 0 looks down -Z
-    v, cam_yaw = 0.0, head
+    v = 0.0
     t, dt = 0.0, 0.01
     hist = []                                  # (t, camera pose) for latency
     next_obs = 0.0
@@ -96,23 +103,20 @@ def trial(start, door, dest, accel=1.0):
             v = 0.0
         else:
             x, z, y = nx, nz, node[1]
-        cam_yaw += math.atan2(math.sin(head - cam_yaw), math.cos(head - cam_yaw)) * min(1.0, dt / max(a.cam_lag, dt))
-        cf = np.array([-math.sin(cam_yaw), -math.cos(cam_yaw)])
-        hist.append((t, x - cf[0] * 12, z - cf[1] * 12, y, cam_yaw))
+        hist.append((t, x, z, y))
         # --- observation (latency + noise) -> controller
         if t >= next_obs and t > a.latency:
             next_obs = t + 1.0 / a.rate
             k = max(0, int((t - a.latency) / dt) - 1)
-            _, ox, oz, oy, oyaw = hist[min(k, len(hist) - 1)]
+            _, ox, oz, oy = hist[min(k, len(hist) - 1)]
             ox += rng.normal(0, a.noise); oz += rng.normal(0, a.noise)
-            oyaw += math.radians(rng.normal(0, a.yaw_noise))
-            sm = eng.smoother.update(oyaw, math.radians(-15), 9.0, ox, oz, oy, t)
-            f3 = np.array([-math.sin(sm["yaw"]), 0, -math.cos(sm["yaw"])])
-            car = np.array([sm["x"], sm["floor"], sm["z"]]) + f3 * 12
+            car = np.round(np.array([ox, oy + 3.0, oz]), 2)          # the panel's two decimals
+            eng._motion(car, t)
+            eng.vcam.update(car, t, thr=ap.throttle)
             route = eng.anchor.update(car, door, dest)
             seg = np.linalg.norm(np.diff(eng.anchor.full, axis=0), axis=1) if eng.anchor.full is not None else None
             rem = float(seg[eng.anchor.idx:].sum()) if seg is not None else None
-            st = {"render": {} if route is not None else None, "route": route, "remaining": rem}
+            st = {"route": route, "remaining": rem}
             ap.control(st, eng, t)
         # metrics
         if int(t / dt) % 10 == 0:
