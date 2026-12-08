@@ -72,11 +72,16 @@ class Router:
         """Bool per node: in the cave or its tunnels (solid overhead, below ground level), as opposed to the ground
         outside under open sky. The maps draw underground floors over the ground above them."""
         if not hasattr(self, "_underground"):
-            occ, c = self.g.occ, self.g.coords
-            iy = np.arange(occ.shape[1], dtype=np.int32)[None, :, None]
-            top = np.where(occ.any(1), (occ * iy).max(1), -1)        # highest solid voxel in each column
-            covered = c[:, 1] <= top[c[:, 0], c[:, 2]]
-            self._underground = covered & (self.xyz[:, 1] < SURFACE_Y) & self.connected()
+            g = self.g
+            if getattr(g, "underground", None) is not None:
+                # compact graph path: precomputed during build/load
+                self._underground = np.asarray(g.underground, bool) & self.connected()
+            else:
+                occ, c = g.occ, g.coords
+                iy = np.arange(occ.shape[1], dtype=np.int32)[None, :, None]
+                top = np.where(occ.any(1), (occ * iy).max(1), -1)        # highest solid voxel in each column
+                covered = c[:, 1] <= top[c[:, 0], c[:, 2]]
+                self._underground = covered & (self.xyz[:, 1] < SURFACE_Y) & self.connected()
         return self._underground
 
     def connected(self):

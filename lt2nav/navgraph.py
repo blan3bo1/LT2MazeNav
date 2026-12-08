@@ -72,6 +72,18 @@ class NavGraph:
         dist[~np.isfinite(dist)] = 40.0
         self.clearance = (dist + V / 2).astype(np.float32)
         self.coords = coords
+        # Precompute "underground": nodes with solid overhead below ground level.
+        # (Needed by router/minimap; keeps us from retaining the full occ grid.)
+        top = np.full((nx, nz), -1, dtype=np.int16)
+        occ_any = occ.any(1)
+        iy = np.arange(ny, dtype=np.int16)[:, None]
+        # top solid voxel per column
+        col_top = np.where(occ_any, (occ_any * iy).max(0), -1).astype(np.int16)
+        top = col_top
+        covered = coords[:, 1] <= top[coords[:, 0], coords[:, 2]]
+        from .voxel import world as _world
+        xyz_y = _world(coords[:, 0].astype(int), coords[:, 1].astype(int), coords[:, 2].astype(int))[1] - V / 2
+        self.underground = covered & (xyz_y < -30.0)
         # Drop giant voxel grids; only the compact graph is needed at runtime.
         self.occ = None
         self.stand = None
@@ -80,6 +92,7 @@ class NavGraph:
     def save_compact(self, path):
         r, c, w = self.edges
         np.savez_compressed(path, coords=self.coords.astype(np.int16), clearance=self.clearance.astype(np.float32),
+                            underground=np.asarray(getattr(self, "underground", None), dtype=bool),
                             r=r.astype(np.int32), c=c.astype(np.int32), w=w.astype(np.float32))
 
     @classmethod
@@ -89,6 +102,7 @@ class NavGraph:
         g.coords = z["coords"].astype(np.int32)
         g.clearance = z["clearance"].astype(np.float32)
         g.edges = (z["r"].astype(np.int32), z["c"].astype(np.int32), z["w"].astype(np.float32))
+        g.underground = z["underground"].astype(bool) if "underground" in z else None
         return g
 
     def matrix(self, min_clear=3.0, wall_weight=12.0):
