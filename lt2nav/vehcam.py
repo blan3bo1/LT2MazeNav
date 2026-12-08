@@ -132,9 +132,12 @@ class VehicleCam:
                 self.yaw = new
             self.car_pitch = 0.8 * self.car_pitch + 0.2 * slope
         else:
-            self.yaw_rate *= 0.5
+            self.yaw_rate *= 0.35
             if abs(self.yaw_rate) < 0.01:
                 self.yaw_rate = 0.0
+            # settle pitch when stopped to avoid idle bob
+            self.pitch_p = 0.92 * self.pitch_p + 0.08 * self.car_pitch
+            self.pitch_v *= 0.4
         if dt > 0:
             self.pitch_p, self.pitch_v = _spring(dt, 2 * math.pi * PITCH_HZ, self.car_pitch, self.pitch_p, self.pitch_v)
 
