@@ -53,6 +53,7 @@ class NavEngine:
         self.anchor = RouteAnchor(self.planner, off_route=14.0)
         self.show = ShowHysteresis(on=1, off=3)
         self.heading = OneEuro(min_cutoff=2.0, beta=0.3, angle=True)     # the car's travel heading
+        self.pose_smoother = PoseSmoother()
         self._los = {}
         from .vehcam import VehicleCam, ZOOMS
         self.model = self._make_model() if camera else None      # 3D map: walls pull the camera in
@@ -101,6 +102,7 @@ class NavEngine:
         self.anchor.reset()
         self.show.reset()
         self.heading.reset()
+        self.pose_smoother.reset()
         self._hist.clear()
         self.fix = None
         self.draw = None
@@ -139,14 +141,14 @@ class NavEngine:
         return None
 
     def _stabilize_fix(self, fix, t):
-        """Keep position on-track: reject tiny Z/Y read noise, snap to raycast ground when plausible."""
+        """Keep position on-track: reject tiny read noise, snap to raycast ground when plausible."""
         fix = np.asarray(fix, float).copy()
         gy = self._raycast_ground_y(fix)
         if gy is not None and abs((fix[1] - 3.0) - gy) < 20.0:
             # keep player-height relation stable (character root is ~3 studs above ground)
             fix[1] = 0.7 * fix[1] + 0.3 * (gy + 3.0)
-        # If we have a previous fix, reject impossible lateral jumps that slipped through
-        # (PanelFeed already filters, but keep engine-side guard too).
+        # If we have a previous fix, reject impossible lateral jumps and damp micro-jitter.
+        # (PanelFeed already filters, but keep engine-side guard too.)
         if self.fix is not None:
             dt = max(t - getattr(self, "_last_fix_t", t), 0.03)
             max_d = 140.0 * dt + 8.0
@@ -154,6 +156,9 @@ class NavEngine:
             if d > max_d:
                 # pull toward new reading but clamp to plausible movement
                 fix = self.fix + (fix - self.fix) * (max_d / d)
+            elif d < 0.35:
+                # sub-stud jitter from panel read / character idle bob: hold steady
+                fix = 0.85 * self.fix + 0.15 * fix
         return fix
 
     def _motion(self, fix, t):
@@ -252,11 +257,22 @@ class NavEngine:
         return f"No route to {label} from here"
 
     def _snapshot(self, fix_now, t):
-        """Camera pose (PoseSmoother snapshot format) for drawing, with rates to carry it on between positions."""
+        """Camera pose (smoothed) for drawing, with rates to carry it on between positions."""
         yaw, pitch, c = self.vcam.pose(fix_now)
-        v = self.vel
-        return {"yaw": (yaw, self.vcam.yaw_rate, t), "pitch": (pitch, 0.0, t), "height": (0.0, 0.0, t),
-                "x": (float(c[0]), float(v[0]), t), "z": (float(c[2]), float(v[2]), t), "floor": (float(c[1]), 0.0, t)}
+        v = np.array(self.vel, float)
+        sp = float(np.hypot(v[0], v[2]))
+        # Kill bob: when nearly still or moving slowly, don't predict/extrapolate camera motion.
+        if sp < 4.0:
+            vx = vz = vy = 0.0
+            yr = 0.0
+        else:
+            vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
+            yr = float(self.vcam.yaw_rate)
+        # Smooth camera pose in world space to kill bob/jitter (player/camera micro motion, read noise).
+        sm = self.pose_smoother.update(yaw, pitch, 0.0, float(c[0]), float(c[2]), float(c[1]), t)
+        # Use smoothed position; only predict when actually moving.
+        return {"yaw": (sm["yaw"], yr, t), "pitch": (sm["pitch"], 0.0, t), "height": (0.0, 0.0, t),
+                "x": (sm["x"], vx, t), "z": (sm["z"], vz, t), "floor": (sm["floor"], vy, t)}
 
     # ------------------------------------------------------------------ drawing pose
     BLEND = 0.25     # s: fade each new pose correction in instead of snapping (a jump of a few px looks like stutter)
@@ -264,6 +280,10 @@ class NavEngine:
     def display_pose(self, snap, now, max_ahead=0.25):
         """Pose to draw at `now`: the latest snapshot extrapolated, with the step between the previously drawn
         pose and the new estimate faded out over BLEND seconds."""
+        # Don't run prediction far ahead when stationary/low-speed; that causes visible bob.
+        v = np.array(getattr(self, "vel", [0, 0, 0]), float)
+        if float(np.hypot(v[0], v[2])) < 4.0:
+            max_ahead = 0.0
         p = PoseSmoother.predict_snapshot(snap, now, max_ahead)
         if p is None:
             self._disp = None
