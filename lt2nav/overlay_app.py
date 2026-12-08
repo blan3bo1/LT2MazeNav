@@ -280,12 +280,16 @@ class OverlayView(NSView):
         if not lines:
             return
         sizes = [text_size(t, s, b) for t, s, b, _ in lines]
-        w = max(s.width for s in sizes) + 28
-        h = sum(s.height for s in sizes) + 16
+        w = max(s.width for s in sizes) + 34
+        h = sum(s.height for s in sizes) + 20
         x0, y0 = (W - w) / 2, 70  # under Roblox's top bar
-        ns_color((0.05, 0.07, 0.1, 0.72)).set()
+        ns_color((0.04, 0.06, 0.08, 0.86)).set()
         NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x0, y0, w, h), 10, 10).fill()
-        y = y0 + 8
+        ns_color((1, 1, 1, 0.18)).set()
+        border = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x0, y0, w, h), 10, 10)
+        border.setLineWidth_(1.0)
+        border.stroke()
+        y = y0 + 10
         for (t, s, b, c), sz in zip(lines, sizes):
             draw_text(t, (W - sz.width) / 2, y, s, c, b)
             y += sz.height

@@ -27,7 +27,7 @@ CORNERS = ("br", "bl", "tr", "tl")
 OPACITIES = ((1.0, "Solid"), (0.75, "75%"), (0.55, "55%"), (0.35, "35%"))
 ZOOMS = (100.0, 200.0, 400.0, None)      # minimap width in studs; None = the whole maze, north up
 
-PANEL = (0.09, 0.10, 0.12, 0.82)
+PANEL = (0.07, 0.08, 0.10, 0.90)
 PANEL_EDGE = (1, 1, 1, 0.16)
 MAP_BG = {"world": (0.02, 0.57, 0.67, 1.0)}      # the wiki map's sea
 LABEL_CATS = ("Maze", "Shops", "Regions")        # destinations named on the big map at any zoom
@@ -36,14 +36,14 @@ LABEL_ZOOM = {"Caves": 2.0, "Landforms": 2.0, "Structures": 2.0, "Oddities": 3.5
 BIG_ZOOM_MAX = {"world": 16.0, "map": 6.0}
 MAZE_OUTLINE = (1.0, 0.85, 0.35, 0.95)
 WHITE = (1, 1, 1, 1)
-DIM = (0.78, 0.82, 0.88, 1)
-ROUTE = (0.10, 0.55, 1.00, 1.0)          # the AR arrows' blue
+DIM = (0.90, 0.93, 0.96, 1)
+ROUTE = (0.10, 0.62, 1.00, 1.0)          # the AR arrows' blue
 ROUTE_EDGE = (0.02, 0.18, 0.40, 0.9)
 WAYPOINT_COL = (0.86, 0.30, 0.92, 1.0)
 DEST_COL = (0.20, 0.80, 0.70, 1.0)
 ENTRANCE_COL = (0.45, 0.85, 0.45, 1.0)
 BUTTON = (0.16, 0.17, 0.20, 0.92)
-WARN = (1.0, 0.45, 0.35, 1)
+WARN = (1.0, 0.58, 0.42, 1)
 
 
 def _rot(a):

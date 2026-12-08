@@ -315,28 +315,59 @@ class StatsPanel:
         m = self.grey(bgr, line, s, pad, origin)
         # the line can sit a few pixels off the label's line pitch (rounding at other text sizes): try rows around
         # it, starting with the one that worked last time
-        rows = range(0, 2 * pad + 1)
+        rows = list(range(0, 2 * pad + 1))
         if self.dy is not None:
-            rows = [self.dy] + [r for r in (self.dy - 1, self.dy + 1) if 0 <= r <= 2 * pad]
+            rows = [self.dy] + [r for r in (self.dy - 1, self.dy + 1, self.dy - 2, self.dy + 2) if 0 <= r <= 2 * pad]
         best = None
         for dy in rows:
             t, fit = self.read_line(m[dy:dy + CELLH], pad)
             mt = _COORD.search(t.replace(" ", ""))
             if mt is not None and fit >= self.MIN_MATCH and (best is None or fit > best[0]):
                 best = (fit, dy, mt)
-                if dy == self.dy and fit > 0.9:
+                if self.dy is not None and dy == self.dy and fit > 0.9:
                     break                            # same row as last time and a clear fit: done
         if best is None and self.dy is not None:
             self.dy = None                           # look at every row next time
         if best is None:
-            # after a few misses in a row the panel has moved (or closed): look for it again
+            # Before giving up: the panel may have shifted a little (camera/UI scale change).
+            # Try a local re-locate around the old position, then a full locate.
             self.misses += 1
+            rel = self._relocate_near(bgr, origin)
+            if rel is not None:
+                self.loc = rel
+                self.misses = 0
+                return self.read(bgr, (0, 0))
             if self.misses >= self.RELOCATE_AFTER:
                 self.loc = None
             return None
         self.misses = 0
         self.dy = best[1]
         return tuple(float(v) for v in best[2].groups())
+
+    def _relocate_near(self, bgr, origin=(0, 0)):
+        """Re-find the label near the last known location (cheaper and more stable during camera moves)."""
+        if self.loc is None:
+            return None
+        x0, y0, s = self.loc
+        b = np.asarray(bgr)
+        H, W = b.shape[:2]
+        # search a window around the previous label position
+        pad_x = int(40 / s) + 30
+        pad_y = int(60 / s) + 30
+        xa = max(0, int(x0 - origin[0] - pad_x))
+        ya = max(0, int(y0 - origin[1] - pad_y))
+        xb = min(W, int(x0 - origin[0] + len(LABEL) * PITCH / s + pad_x))
+        yb = min(H, int(y0 - origin[1] + LINE / s + CELLH / s + pad_y))
+        crop = b[ya:yb, xa:xb]
+        if crop.shape[0] < CELLH / max(s, 0.1) + 4 or crop.shape[1] < len(LABEL) * PITCH / max(s, 0.1) + 4:
+            return None
+        # try the known scale first, then neighbours (camera/zoom changes can alter scale slightly)
+        scales = (s, s * 1.01, s * 0.99, s * 1.02, s * 0.98)
+        loc = self.locate(crop, scales=scales, accept=0.7, need=0.45, refine=True)
+        if loc is None:
+            return None
+        lx, ly, ls = loc
+        return (lx + xa + origin[0], ly + ya + origin[1], ls)
 
     def label_score(self, mlab):
         """Fit of the label template to an ink mask (CELLH + 4 tall, 4 wider: the label +-2 px), best shift."""

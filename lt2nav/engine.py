@@ -85,7 +85,11 @@ class NavEngine:
     def los(self):
         d = self.door
         if d not in self._los:
-            self._los[d] = LineOfSight(occupancy(d))
+            # Prefer the 3D ray-cast model (no voxel occupancy in RAM).
+            if self.model is not None:
+                self._los[d] = LineOfSight(model=self.model)
+            else:
+                self._los[d] = LineOfSight(occ=occupancy(d))
         return self._los[d]
 
     def set_destination(self, dest):
@@ -150,14 +154,24 @@ class NavEngine:
               "showing": False, "fix": fix is not None, "confidence": 0.0, "inside": 0.0, "pose": None}
         st["door_until"] = datetime.datetime.fromtimestamp(door_schedule()[0][1])
         if fix is None:
-            self.show(False, force_off=True)
-            st["status"] = "Open Roblox's debug stats (Shift+F3) so the app can see where you are"
-            return st
-        fix = np.asarray(fix[:3], float)
+            # Keep last known position alive briefly so a momentary read miss (camera move/blur)
+            # doesn't drop the whole overlay.
+            last_t = getattr(self, "_last_fix_t", None)
+            if self.fix is not None and last_t is not None and (t - last_t) < 2.5:
+                fix = self.fix
+                st["fix"] = True
+                st["status"] = "Position lost for a moment… (keep debug stats visible)"
+            else:
+                self.show(False, force_off=True)
+                st["status"] = "Open Roblox's debug stats (Shift+F3) so the app can see where you are"
+                return st
+        else:
+            fix = np.asarray(fix[:3], float)
         if self.fix is not None and np.linalg.norm(fix - self.fix) > 300:
             self.reset_tracking()                 # respawned / teleported
         self._motion(fix, t)
         self.fix = fix
+        self._last_fix_t = t
         st["inside"] = 1.0 if self.in_cave() else 0.0
 
         # camera: Roblox's vehicle camera, from the car's motion

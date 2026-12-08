@@ -57,8 +57,12 @@ class MazeModel:
                 n = np.vstack([n, [0, 0, 0]]); b = np.append(b, 1.0)    # unused 7th plane
             C.append(c[:3]); Rs.append(np.array(c[3:]).reshape(3, 3)); N.append(n); B.append(b)
             rad.append(float(np.linalg.norm(h)))
-        self.c = np.array(C); self.R = np.array(Rs); self.n = np.array(N); self.b = np.array(B)
-        self.rad = np.array(rad)
+        # float32 halves RAM vs float64; these arrays dominate the 3D model footprint.
+        self.c = np.asarray(C, dtype=np.float32)
+        self.R = np.asarray(Rs, dtype=np.float32)
+        self.n = np.asarray(N, dtype=np.float32)
+        self.b = np.asarray(B, dtype=np.float32)
+        self.rad = np.asarray(rad, dtype=np.float32)
 
     @staticmethod
     def rays(R, W, H, vfov):
@@ -70,6 +74,8 @@ class MazeModel:
 
     def cast(self, t, d, max_d=120.0):
         """Depth along given world ray directions d (N,3) from t (inf = no hit within max_d)."""
+        t = np.asarray(t, dtype=np.float32)
+        d = np.asarray(d, dtype=np.float32)
         return self._cast(t, d, max_d, None)[0]
 
     def render(self, R, t, W=160, H=90, vfov=70.0, max_d=120.0):

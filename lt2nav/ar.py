@@ -11,12 +11,32 @@ GOLD = (1.0, 0.78, 0.15)
 
 
 class LineOfSight:
-    def __init__(self, occ):
+    """Visibility test along camera->point segments.
+    Backed by a voxel occupancy grid (legacy) or a 3D ray-cast model (low RAM)."""
+
+    def __init__(self, occ=None, model=None):
         self.occ = occ
-        self.shape = np.array(occ.shape)
+        self.model = model
+        self.shape = None if occ is None else np.array(occ.shape)
 
     def visible(self, cam, pts, step=1.0, margin=1.5):
-        """Boolean per point: segment cam->pt free of solid voxels (ignoring the last `margin` studs)."""
+        """Boolean per point: segment cam->pt free of solid geometry (ignoring the last `margin` studs)."""
+        pts = np.asarray(pts, float)
+        if len(pts) == 0:
+            return np.ones(0, bool)
+        if self.model is not None:
+            d = pts - np.asarray(cam, float)
+            L = np.linalg.norm(d, axis=1)
+            ok = np.ones(len(L), bool)
+            nz = L > 1e-6
+            if not nz.any():
+                return ok
+            dirs = d[nz] / L[nz][:, None]
+            max_d = float(np.nanmax(L[nz]))
+            hit = self.model.cast(np.asarray(cam, float), dirs, max_d=max_d)
+            ok[nz] = ~(np.isfinite(hit) & (hit < (L[nz] - margin)))
+            return ok
+        # voxel fallback
         d = pts - cam
         L = np.linalg.norm(d, axis=1)
         n = int(np.ceil(L.max() / step)) if len(L) else 0
