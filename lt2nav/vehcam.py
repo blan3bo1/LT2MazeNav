@@ -122,11 +122,19 @@ class VehicleCam:
             slope = math.atan2(v[1], sp) * (-1 if self.reversing else 1)
             if self.yaw is not None and dt > 0:
                 rate = _wrap(new - self.yaw) / dt
-                self.yaw_rate = 0.6 * self.yaw_rate + 0.4 * rate
-            self.yaw = new
-            self.car_pitch = slope
+                # Dampen yaw jitter at low speed (idle bob / small read noise).
+                blend = 0.25 if sp < 8.0 else 0.45
+                target = _wrap(self.yaw + _wrap(new - self.yaw) * blend)
+                rate2 = _wrap(target - self.yaw) / dt
+                self.yaw_rate = 0.7 * self.yaw_rate + 0.3 * rate2
+                self.yaw = target
+            else:
+                self.yaw = new
+            self.car_pitch = 0.8 * self.car_pitch + 0.2 * slope
         else:
-            self.yaw_rate = 0.0
+            self.yaw_rate *= 0.5
+            if abs(self.yaw_rate) < 0.01:
+                self.yaw_rate = 0.0
         if dt > 0:
             self.pitch_p, self.pitch_v = _spring(dt, 2 * math.pi * PITCH_HZ, self.car_pitch, self.pitch_p, self.pitch_v)
 
