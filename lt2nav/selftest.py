@@ -181,7 +181,8 @@ def run():
     be = current()
     print("backend:", be.NAME, flush=True)
     if sys.platform == "darwin":
-        from . import overlay_app  # noqa: F401 (PyObjC checks the view classes' method signatures on import)
+        import importlib            # PyObjC checks the view classes' method signatures on import
+        importlib.import_module(".overlay_app", __package__)
     if sys.platform != "darwin" or os.environ.get("LT2_SELFTEST_QT") == "1":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtGui import QImage
