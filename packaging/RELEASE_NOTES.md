@@ -75,7 +75,7 @@ maze, with an optional autopilot.
 | Windows 10 (version 2004 or newer) / 11, 64-bit | `LT2MazeNav-{{VERSION}}-Windows-x64.zip` |
 | Linux x64, X11 session | `LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` |
 
-Intel Macs aren't supported (the machine-learning library no longer ships for them).
+Intel Macs aren't supported (the app is only built for Apple silicon).
 
 ## First launch
 
