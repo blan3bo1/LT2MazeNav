@@ -23,16 +23,27 @@ def _wedge_planes(h):
 class MazeModel:
     """Convex parts as plane sets: a point p (part-local) is inside when n_k . p <= b_k for every plane k."""
 
-    def __init__(self, parts_file=ROOT / "data" / "maze_parts.json", include_blockades=False):
-        parts = json.load(open(parts_file))
+    def __init__(self, parts_file=ROOT / "data" / "maze_parts.json", include_blockades=False, parts=None,
+                 open_door=None, min_size=0.0, skip_tops=SKIP_TOPS):
+        """parts: a list of exported parts instead of parts_file (e.g. the whole map, data/world_parts.json).
+        open_door: with include_blockades, leave out only that day's open maze door (the others are real walls).
+        min_size: skip parts whose largest dimension is below this (small trim doesn't help line anything up)."""
+        parts = json.load(open(parts_file)) if parts is None else parts
         C, Rs, N, B, rad = [], [], [], [], []
         for p in parts:
-            if p["top"] in SKIP_TOPS or any(n in p["path"] for n in NPC_NAMES):
+            if p["top"] in skip_tops or any(n in p["path"] for n in NPC_NAMES):
                 continue
             if p.get("t", 0) and p["t"] > 0.9:
                 continue
-            if not include_blockades and ".Blockade.Blockade" in p["path"]:
-                continue        # the maze doors: which one is open changes daily; never draw them as walls
+            if p["path"].rsplit(".", 1)[-1] in ("PosIndicator", "LineSegment"):
+                continue        # the ferry's route markers
+            if min_size and max(p["s"]) < min_size:
+                continue
+            if ".Blockade.Blockade" in p["path"]:
+                if not include_blockades:
+                    continue    # the maze doors: which one is open changes daily; never draw them as walls
+                if open_door is not None and p["path"].rsplit("Blockade", 1)[1] == str(open_door):
+                    continue
             c = p["cf"]
             h = np.array(p["s"], float) / 2
             if np.any(h <= 0):
@@ -77,13 +88,26 @@ class MazeModel:
         keep = dist < max_d + self.rad
         if fwd is not None:
             keep &= (rel @ fwd) > -self.rad
-        for k in np.flatnonzero(keep):
+        # nearest parts first: their hits cut the far parts' candidate rays short
+        ks = np.flatnonzero(keep)
+        ks = ks[np.argsort(dist[ks] - self.rad[ks])]
+        for k in ks:
+            # only the rays that pass through the part's bounding sphere (and could still beat the current depth)
+            rk = rel[k]
+            proj = d @ rk
+            cand = (dist[k] ** 2 - proj ** 2 <= self.rad[k] ** 2) & (proj > -self.rad[k]) & \
+                   (proj - self.rad[k] < depth)
+            if dist[k] > self.rad[k]:
+                cand &= proj > 0
+            idx = np.flatnonzero(cand)
+            if idx.size == 0:
+                continue
             Rk = self.R[k]
             o = (t - self.c[k]) @ Rk                      # ray origin, part-local
-            dl = d @ Rk                                   # ray directions, part-local
+            dl = d[idx] @ Rk                              # ray directions, part-local
             nk, bk = self.n[k], self.b[k]
             num = bk - nk @ o                             # (7,)  >= 0: origin is inside that plane
-            den = dl @ nk.T                               # (N, 7)
+            den = dl @ nk.T                               # (M, 7)
             with np.errstate(divide="ignore", invalid="ignore"):
                 tt = num[None, :] / den
             enter = den < 0
@@ -94,11 +118,12 @@ class MazeModel:
             tmin = t_in.max(1)
             face = t_in.argmax(1)
             tmax = t_out.min(1)
-            hit = (tmin <= tmax) & (tmin > 0.05) & (tmin < depth) & ~parallel_out.any(1)
+            hit = (tmin <= tmax) & (tmin > 0.05) & (tmin < depth[idx]) & ~parallel_out.any(1)
             if hit.any():
-                depth[hit] = tmin[hit]
-                normal[hit] = nk[face[hit]] @ Rk.T
-                pid[hit] = k
+                hi = idx[hit]
+                depth[hi] = tmin[hit]
+                normal[hi] = nk[face[hit]] @ Rk.T
+                pid[hi] = k
         depth[depth > max_d] = np.inf
         return depth, normal, pid
 

@@ -48,6 +48,8 @@ def resize_area(img, w, h):
     H, W = img.shape[:2]
     if (W, H) == (w, h):
         return img.copy()
+    if W == 0 or H == 0:                       # empty crop (e.g. cut off at the screen edge): blank result
+        return np.zeros((h, w) + img.shape[2:], img.dtype)
     wy = _area_weights(H, h) if h <= H else _enlarge_weights(H, h)
     wx = _area_weights(W, w) if w <= W else _enlarge_weights(W, w)
     C = 1 if img.ndim == 2 else img.shape[2]

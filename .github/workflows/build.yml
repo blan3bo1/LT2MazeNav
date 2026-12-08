@@ -32,7 +32,6 @@ jobs:
         shell: bash
     env:
       LT2_USER_DIR: ${{ github.workspace }}/_user
-      LT2_SELFTEST_DOWNLOAD: "1"      # self-tests download the published model and run it
     steps:
       - uses: actions/checkout@v4
         with:

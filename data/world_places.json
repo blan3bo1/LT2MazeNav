@@ -1,0 +1,668 @@
+[
+{
+"label": "Safari",
+"cat": "Regions",
+"pos": [
+-2.0,
+3.0,
+-1914.2
+]
+},
+{
+"label": "Tropics",
+"cat": "Regions",
+"pos": [
+5031.5,
+3.0,
+-250.8
+]
+},
+{
+"label": "Main Biome",
+"cat": "Regions",
+"pos": [
+139.4,
+3.0,
+120.4
+]
+},
+{
+"label": "Swamp",
+"cat": "Regions",
+"pos": [
+-1227.3,
+126.0,
+-1014.7
+]
+},
+{
+"label": "Taiga",
+"cat": "Regions",
+"pos": [
+978.9,
+60.0,
+1859.2
+]
+},
+{
+"label": "Mountainside",
+"cat": "Regions",
+"pos": [
+-835.3,
+237.0,
+842.7
+]
+},
+{
+"label": "Volcano",
+"cat": "Regions",
+"pos": [
+-1757.7,
+402.0,
+1384.8
+]
+},
+{
+"label": "Taiga Peak",
+"cat": "Regions",
+"pos": [
+1452.4,
+402.0,
+3337.7
+]
+},
+{
+"label": "Cherry Meadow",
+"cat": "Regions",
+"pos": [
+225.5,
+60.0,
+1295.5
+]
+},
+{
+"label": "River Tunnel",
+"cat": "Regions",
+"pos": [
+-441.7,
+-8.0,
+-862.3
+]
+},
+{
+"label": "Wood R Us",
+"cat": "Shops",
+"pos": [
+301.0,
+-29.0,
+60.3
+]
+},
+{
+"label": "Land Store",
+"cat": "Shops",
+"pos": [
+283.2,
+3.0,
+-99.1
+]
+},
+{
+"label": "Boxed Cars",
+"cat": "Shops",
+"pos": [
+509.6,
+2.1,
+-1445.8
+]
+},
+{
+"label": "Fancy Furnishings",
+"cat": "Shops",
+"pos": [
+267.5,
+-53.6,
+-1641.1
+]
+},
+{
+"label": "Bob's Shack",
+"cat": "Shops",
+"pos": [
+261.8,
+5.8,
+-2540.9
+]
+},
+{
+"label": "Link's Logic",
+"cat": "Shops",
+"pos": [
+4609.9,
+2.8,
+-813.0
+]
+},
+{
+"label": "Lone Cave",
+"cat": "Regions",
+"pos": [
+39.5,
+3.0,
+-857.6
+]
+},
+{
+"label": "Lost Cave",
+"cat": "Caves",
+"pos": [
+1138.8,
+127.0,
+865.8
+]
+},
+{
+"label": "Den",
+"cat": "Caves",
+"pos": [
+348.5,
+60.0,
+1979.3
+]
+},
+{
+"label": "Rock Bridge Cave",
+"cat": "Caves",
+"pos": [
+-1339.5,
+274.0,
+727.2
+]
+},
+{
+"label": "Shrine of the Sight",
+"cat": "Caves",
+"pos": [
+-1511.7,
+254.0,
+845.8
+]
+},
+{
+"label": "Swamp Cavern",
+"cat": "Caves",
+"pos": [
+-1064.3,
+331.0,
+-340.1
+]
+},
+{
+"label": "Taiga Peak Cave",
+"cat": "Caves",
+"pos": [
+1696.8,
+392.0,
+3417.8
+]
+},
+{
+"label": "Boulder Cave",
+"cat": "Caves",
+"pos": [
+-1553.2,
+3.0,
+1549.6
+]
+},
+{
+"label": "Snow Cave",
+"cat": "Caves",
+"pos": [
+385.4,
+255.0,
+1694.4
+]
+},
+{
+"label": "Underground Grove",
+"cat": "Caves",
+"pos": [
+-1441.0,
+3.0,
+1249.3
+]
+},
+{
+"label": "Sealed Cave",
+"cat": "Oddities",
+"pos": [
+-377.1,
+22.0,
+-354.0
+]
+},
+{
+"label": "Ruined Lighthouse",
+"cat": "Oddities",
+"pos": [
+1500.1,
+3.0,
+3407.0
+]
+},
+{
+"label": "Skeleton",
+"cat": "People",
+"pos": [
+1335.6,
+95.0,
+1066.0
+]
+},
+{
+"label": "Green Box",
+"cat": "Oddities",
+"pos": [
+-1711.6,
+403.0,
+1534.2
+]
+},
+{
+"label": "Lava Trail",
+"cat": "Caves",
+"pos": [
+-1994.5,
+3.0,
+1509.6
+]
+},
+{
+"label": "Swamp Rock",
+"cat": "Landforms",
+"pos": [
+-1053.6,
+143.0,
+-1113.3
+]
+},
+{
+"label": "Sand Island",
+"cat": "Regions",
+"pos": [
+2600.8,
+-6.0,
+7.9
+]
+},
+{
+"label": "Safari Hole",
+"cat": "Landforms",
+"pos": [
+-550.9,
+156.0,
+-1379.7
+]
+},
+{
+"label": "Snow Cabin",
+"cat": "Structures",
+"pos": [
+1269.4,
+101.0,
+2328.9
+]
+},
+{
+"label": "Beesmas Dispenser",
+"cat": "Landforms",
+"pos": [
+-192.6,
+53.0,
+-392.5
+]
+},
+{
+"label": "Sand Island 2",
+"cat": "Regions",
+"pos": [
+4325.8,
+-6.0,
+-1754.0
+]
+},
+{
+"label": "Sand Island 3",
+"cat": "Regions",
+"pos": [
+1973.6,
+-6.0,
+-1459.8
+]
+},
+{
+"label": "Strange Man",
+"cat": "People",
+"pos": [
+1098.8,
+60.0,
+1156.9
+]
+},
+{
+"label": "Main Dock",
+"cat": "Structures",
+"pos": [
+1104.9,
+-1.0,
+-181.5
+]
+},
+{
+"label": "Tropics Dock",
+"cat": "Structures",
+"pos": [
+4424.2,
+3.0,
+80.3
+]
+},
+{
+"label": "Slipway",
+"cat": "Structures",
+"pos": [
+965.0,
+3.0,
+-257.0
+]
+},
+{
+"label": "Land",
+"cat": "Structures",
+"pos": [
+300.9,
+3.0,
+-509.6
+]
+},
+{
+"label": "The Creature's Cave",
+"cat": "Caves",
+"pos": [
+-208.0,
+22.0,
+-112.2
+]
+},
+{
+"label": "Safari Cliff Peninsula",
+"cat": "Landforms",
+"pos": [
+-852.2,
+131.0,
+-3420.4
+]
+},
+{
+"label": "Safari Peninsula",
+"cat": "Landforms",
+"pos": [
+529.9,
+3.0,
+-2111.3
+]
+},
+{
+"label": "Bridge",
+"cat": "Structures",
+"pos": [
+134.8,
+39.0,
+-885.4
+]
+},
+{
+"label": "Mary",
+"cat": "Oddities",
+"pos": [
+154.8,
+3.0,
+-2166.8
+]
+},
+{
+"label": "Safari Mountain Passage",
+"cat": "Landforms",
+"pos": [
+-784.5,
+97.0,
+-2048.2
+]
+},
+{
+"label": "Mountain Character",
+"cat": "People",
+"pos": [
+-750.7,
+354.0,
+1435.6
+]
+},
+{
+"label": "Snow Peninsula",
+"cat": "Landforms",
+"pos": [
+2238.0,
+93.0,
+982.8
+]
+},
+{
+"label": "Cliff Peninsula",
+"cat": "Landforms",
+"pos": [
+2911.4,
+71.0,
+1532.7
+]
+},
+{
+"label": "Land Bridge",
+"cat": "Landforms",
+"pos": [
+3646.3,
+128.0,
+2014.7
+]
+},
+{
+"label": "Maze Ledge",
+"cat": "Caves",
+"pos": [
+5322.1,
+3.0,
+1146.1
+]
+},
+{
+"label": "Taiga Mountain Passage",
+"cat": "Landforms",
+"pos": [
+390.0,
+95.0,
+2359.7
+]
+},
+{
+"label": "Rock Bridge",
+"cat": "Landforms",
+"pos": [
+-1742.3,
+401.0,
+768.8
+]
+},
+{
+"label": "Swamp Grotto",
+"cat": "Caves",
+"pos": [
+-1633.2,
+296.0,
+-618.9
+]
+},
+{
+"label": "Buried Trees",
+"cat": "Oddities",
+"pos": [
+-1138.1,
+250.0,
+-563.5
+]
+},
+{
+"label": "Safari Square",
+"cat": "Structures",
+"pos": [
+543.8,
+3.0,
+-1581.5
+]
+},
+{
+"label": "Wood Dropoff",
+"cat": "Structures",
+"pos": [
+348.5,
+-3.0,
+103.4
+]
+},
+{
+"label": "Wood R Us Pit",
+"cat": "Structures",
+"pos": [
+302.4,
+3.0,
+14.1
+]
+},
+{
+"label": "Scaffold",
+"cat": "Structures",
+"pos": [
+860.5,
+112.0,
+1130.7
+]
+},
+{
+"label": "Honeycomb",
+"cat": "Structures",
+"pos": [
+-547.8,
+229.0,
+1032.1
+]
+},
+{
+"label": "Bird Cave",
+"cat": "Caves",
+"pos": [
+4883.9,
+54.0,
+-896.1
+]
+},
+{
+"label": "Lava Cavern",
+"cat": "Caves",
+"pos": [
+-1788.5,
+342.0,
+1509.6
+]
+},
+{
+"label": "Snow Arch",
+"cat": "Landforms",
+"pos": [
+983.5,
+191.0,
+2281.2
+]
+},
+{
+"label": "Air Pocket",
+"cat": "Caves",
+"pos": [
+-558.5,
+68.0,
+-2436.3
+]
+},
+{
+"label": "Mountain Passage Cave",
+"cat": "Caves",
+"pos": [
+754.4,
+217.0,
+2704.7
+]
+},
+{
+"label": "Sorcus",
+"cat": "People",
+"pos": [
+127.1,
+11.0,
+-708.2
+]
+},
+{
+"label": "Seranok",
+"cat": "People",
+"pos": [
+165.6,
+3.0,
+-606.6
+]
+},
+{
+"label": "Merely",
+"cat": "People",
+"pos": [
+108.7,
+3.0,
+-1151.8
+]
+},
+{
+"label": "Dark Vault",
+"cat": "Oddities",
+"pos": [
+207.1,
+3.0,
+-1584.6
+]
+},
+{
+"label": "Safari Peninsula Road",
+"cat": "Oddities",
+"pos": [
+348.5,
+3.0,
+-1838.7
+]
+},
+{
+"label": "Ice Ledge",
+"cat": "Caves",
+"pos": [
+1475.5,
+273.0,
+2846.4
+]
+}
+]

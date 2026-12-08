@@ -1,6 +1,5 @@
 # PyInstaller spec for the release builds:  pyinstaller packaging/lt2nav.spec
 # macOS -> dist/LT2 Maze Nav.app      Windows / Linux -> dist/LT2MazeNav/ (folder with the LT2MazeNav executable)
-# The pose network (ONNX) is not bundled: the app downloads it on first launch and verifies its SHA-256.
 import os
 import sys
 from pathlib import Path
@@ -12,10 +11,14 @@ mac, win = sys.platform == "darwin", sys.platform == "win32"
 
 datas = [
     (str(ROOT / "data" / "maze_parts.json"), "data"),
-    (str(ROOT / "data" / "cells.npz"), "data"),
-    (str(ROOT / "data" / "floormap.npz"), "data"),
-    (str(ROOT / "models" / "motion.npz"), "models"),
+    (str(ROOT / "data" / "world_parts.json"), "data"),     # 3D model of Lumberland (camera tracking)
+    (str(ROOT / "data" / "world_meta.json"), "data"),
+    (str(ROOT / "data" / "world_ground.npz"), "data"),     # ground heights / water (road routing)
+    (str(ROOT / "data" / "world_roads.npz"), "data"),      # road graph
+    (str(ROOT / "data" / "world_places.json"), "data"),    # destinations (wiki interactive map markers)
+    (str(ROOT / "data" / "worldmap.jpg"), "data"),         # HUD map (Lumber Tycoon 2 Wiki, CC BY-SA)
     (str(ROOT / "lt2nav" / "statsfont.npz"), "lt2nav"),       # glyphs for reading Roblox's debug stats panel
+    (str(ROOT / "tests" / "data" / "stats_streaming_8px.npz"), "tests/data"),   # recorded stats panel for --selftest
     (str(ROOT / "LICENSE"), "."),
     (str(ROOT / "packaging" / "THIRD_PARTY_NOTICES.md"), "."),
 ]
@@ -28,11 +31,9 @@ elif win:
 else:
     hidden = ["lt2nav.backends.x11", "lt2nav.qt_app", "Xlib.ext.xtest"]
     excludes = ["objc", "AppKit", "Quartz", "lt2nav.overlay_app", "lt2nav.backends.mac", "lt2nav.backends.win"]
-# The app runs the network with ONNX Runtime and does its image work in numpy (lt2nav/imgops.py): PyTorch,
-# OpenCV & co. (training / export / tools only) must not sneak in.
-excludes += ["torch", "torchvision", "sympy", "safetensors", "onnx", "PIL", "lt2nav.model", "lt2nav.dataset",
-             "lt2nav.sampling", "lt2nav.vo", "lt2nav.align", "cv2", "tkinter", "matplotlib", "IPython", "pytest", "pandas",
-             "scipy.optimize", "scipy.stats", "scipy.integrate", "scipy.interpolate"]   # unused parts of SciPy
+# The app is numpy/SciPy only (image work in lt2nav/imgops.py): PyTorch, OpenCV & co. (tools only) must not sneak in.
+excludes += ["torch", "torchvision", "sympy", "safetensors", "onnx", "onnxruntime", "PIL", "cv2", "tkinter", "matplotlib", "IPython", "pytest", "pandas"]
+# (no SciPy subpackages excluded: scipy.signal, used to read the debug stats, imports interpolate / optimize / ...)
 
 a = Analysis(
     [str(ROOT / "packaging" / "launch.py")],

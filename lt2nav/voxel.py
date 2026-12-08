@@ -1,6 +1,5 @@
 """Voxelize the maze-cave geometry exported from Studio (data/maze_parts.json)."""
 import json, numpy as np
-from pathlib import Path
 
 from .paths import RES as ROOT
 X0, X1, Y0, Y1, Z0, Z1 = 2900, 5460, -262, 62, -60, 1300

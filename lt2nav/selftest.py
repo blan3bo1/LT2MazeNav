@@ -1,7 +1,8 @@
 """Smoke test for packaged builds:  <app> --selftest   (prints SELFTEST OK and exits 0 on success).
 
-Checks the parts a broken bundle usually lacks: ONNX Runtime runs the real network (checksum-verified; downloaded
-first with LT2_SELFTEST_DOWNLOAD=1), the maze data loads, the OS backend imports, the Qt overlay paints (offscreen).
+Checks the parts a broken bundle usually lacks: the map data loads (maze, Lumberland roads, world map, places), the
+camera tracker fits, routes plan across the map and into the maze, the HUD builds both maps, the OS backend imports,
+the Qt overlay paints (offscreen).
 """
 import os
 import sys
@@ -69,90 +70,118 @@ def _test_window_capture(app):
 def run():
     t0 = time.time()
     import numpy as np
-    import onnxruntime
-    from .engine import to_canonical
-    from .modelstore import DEFAULT_MODEL, find
-    from .netio import load_net, preprocess
-    from .cells import load_cells
-    from .world import parts
-    from .bev import FloorMap
     from .paths import FROZEN
+    from .engine import NavEngine
+    from .imgops import png_bytes
+    from .minimap import base_map
+    from .directions import Directions
+    from .hud import Hud
+    from .settings import Settings
+    from .world import ENTRANCE, DESTINATIONS, WAYPOINT, parts
+    from .worldmap import image_bytes, Ground
 
-    print(f"frozen={FROZEN} onnxruntime={onnxruntime.__version__}", flush=True)
-    frame = np.full((720, 1280, 3), 40, np.uint8)
-    p = find(DEFAULT_MODEL)
-    if (p is None or p.suffix != ".onnx") and os.environ.get("LT2_SELFTEST_DOWNLOAD") == "1":
-        from .modelstore import download
-        p = download(DEFAULT_MODEL)
-    if p is not None:
-        net = load_net(p)
-        o = net(preprocess(to_canonical(frame)))
-        assert o["cell"].shape[-1] > 1000 and o["bev"].shape[-1] > 8
-        print("model:", p.name, "verified, ran on", ",".join(getattr(net, "providers", [])), flush=True)
-        # The whole pipeline (tracker, router, directions, map, HUD), so a bundle missing a module fails here.
-        from .engine import NavEngine
-        from .imgops import png_bytes
-        from .minimap import base_map
-        from .directions import Directions
-        from .hud import Hud
-        from .settings import Settings
-        from .world import ENTRANCE, DESTINATIONS, WAYPOINT
-        eng = NavEngine(p, dest="fineart")
-        rng = np.random.default_rng(0)
-        for i in range(4):
-            st = eng.step(rng.integers(0, 255, (720, 1280, 3), np.uint8), t=i * 0.1,
-                          keys={"thr": 0.0, "steer": 0.0, "t": i * 0.1})
-        r = eng.router
-        route = r.route(np.array(ENTRANCE, float), 1, "fineart")
-        assert route is not None and len(route) > 10
-        man = Directions(r).next_maneuver(route, None, "Fine Arts Shop")
-        assert man and man["text"]
-        img = base_map(r)
-        assert png_bytes(img)[:4] == b"\x89PNG"
-        # a waypoint picked on the map: a spot along the route
-        q = route[len(route) // 2]
-        node = r.node_at_map_point(q[0], q[2])
-        assert node is not None, "map point on the route not accepted"
-        DESTINATIONS[WAYPOINT] = {"label": "Waypoint", "pos": tuple(r.xyz[node])}
-        r.set_waypoint(node)
-        wroute = r.route(np.array(ENTRANCE, float), 1, WAYPOINT)
-        assert wroute is not None and len(wroute) > 10
-        r.set_waypoint(None)
-        del DESTINATIONS[WAYPOINT]
-
-        class _W:                       # the bits of Worker the HUD uses
-            dest = "fineart"
-            images = {"map": png_bytes(img)}
-
-            def map_ready(self): return True
-            def router_targets(self): return r.targets
-            def display_pose(self): return {"x": route[5][0], "z": route[5][2], "yaw": 0.5}
-            def tracker_yaw(self): return 0.5
-            def set_dest(self, k): pass
-            def set_waypoint(self, x, z, radius=3.0): return True
-            def clear_waypoint(self): pass
-
-        import tempfile
-        from pathlib import Path
-        hud = Hud(_W(), Settings(Path(tempfile.gettempdir()) / "lt2nav_selftest_settings.json"))
-        hst = {"route_full": route, "maneuver": man, "remaining": 500.0, "showing": True, "status": "", "dest": "fineart"}
-        n_cmds = len(hud.build(1280, 720, hst))
-        hud.big_open = True
-        n_big = len(hud.build(1280, 720, hst))
-        assert n_cmds > 10 and n_big > 10
-        print(f"pipeline: {len(st)} state keys, route {len(route)} points, next: {man['text']}, "
-              f"waypoint route {len(wroute)} points, map {img.shape[1]}x{img.shape[0]}, hud {n_cmds}/{n_big} cmds",
-              flush=True)
-    else:
-        print("model: none available (set LT2_SELFTEST_DOWNLOAD=1 to test the network)", flush=True)
-    _test_statspanel()
-    key, centers = load_cells()
-    assert len(centers) > 1000
+    print(f"frozen={FROZEN}", flush=True)
     assert len(parts()) > 100
-    FloorMap()
+    # The whole pipeline (positions, camera tracker, planner, directions, maps, HUD): a bundle missing a module or a
+    # data file fails here.
+    eng = NavEngine(dest="fineart")
+    eng.ground = Ground()
+    # drive into the maze from the entrance (heading +z, i.e. yaw pi): the vehicle camera must follow, and the arrows show
+    path = [np.array(ENTRANCE, float) + [0, 0, 2.0 * i] for i in range(12)]
+    for i, fix in enumerate(path):
+        st = eng.step(np.full((720, 1280, 3), 40, np.uint8), t=i * 0.1, keys={"thr": 0.0, "steer": 0.0, "t": i * 0.1},
+                      fix=fix)
+    assert st.get("fix") and eng.vcam.ready and abs(abs(eng.vcam.yaw) - np.pi) < 0.05, "vehicle camera heading"
+    assert st["showing"] and st["shapes"], "no arrows drawn"
+    # reversing back out: the car (and the camera) still face into the maze
+    for i, fix in enumerate(path[::-1][:6]):
+        eng.step(np.full((720, 1280, 3), 40, np.uint8), t=1.2 + i * 0.1, keys={"thr": -1.0, "steer": 0.0, "t": 0}, fix=fix)
+    assert eng.vcam.reversing and abs(abs(eng.vcam.yaw) - np.pi) < 0.05, "reversing turned the camera round"
+    r = eng.router
+    route = r.route(np.array(ENTRANCE, float), 1, "fineart")
+    assert route is not None and len(route) > 10
+    dirs = Directions(r, eng.roads)
+    man = dirs.next_maneuver(route, None, "Fine Arts Shop")
+    assert man and man["text"]
+    # across Lumberland: Wood R Us -> Link's Logic needs the ferry; Wood R Us -> Fine Arts ends in the maze
+    wru = np.array(DESTINATIONS["p:wood_r_us"]["pos"], float)
+    wroute = eng.planner.route(wru, 1, "p:link_s_logic")
+    assert wroute is not None and len(wroute) > 10 and eng.planner.ferry_at is not None, "no ferry route"
+    wman = dirs.next_maneuver(wroute, None, "Link's Logic", ferry=eng.planner.ferry_at)
+    assert wman and wman["text"]
+    mroute = eng.planner.route(wru, 1, "fineart")
+    assert mroute is not None and np.linalg.norm(mroute[-1] - DESTINATIONS["fineart"]["pos"]) < 30
+    img = base_map(r)
+    images = {"map": png_bytes(img), "world": image_bytes()}
+    assert images["map"][:4] == b"\x89PNG" and images["world"][:2] == b"\xff\xd8"
+    # a waypoint picked on the maze map: a spot along the route
+    q = route[len(route) // 2]
+    node = r.node_at_map_point(q[0], q[2])
+    assert node is not None, "map point on the route not accepted"
+    DESTINATIONS[WAYPOINT] = {"label": "Waypoint", "pos": tuple(r.xyz[node])}
+    r.set_waypoint(node)
+    wp_route = r.route(np.array(ENTRANCE, float), 1, WAYPOINT)
+    assert wp_route is not None and len(wp_route) > 10
+    r.set_waypoint(None)
+    del DESTINATIONS[WAYPOINT]
+
+    class _W:                       # the bits of Worker the HUD uses
+        dest = "fineart"
+        maze = True
+
+        def __init__(self): self.images = images
+        def map_ready(self): return True
+        def in_maze(self): return _W.maze
+        def router_targets(self): return r.targets
+        def car_pose(self): return (route[5][0], route[5][2], 0.5) if _W.maze else (wru[0], wru[2], 0.5)
+        def set_dest(self, k): pass
+        def set_waypoint(self, x, z, radius=3.0, maze=None): return True
+        def clear_waypoint(self): pass
+
+    import tempfile
+    from pathlib import Path
+    hud = Hud(_W(), Settings(Path(tempfile.gettempdir()) / "lt2nav_selftest_settings.json"))
+    hst = {"route_full": route, "maneuver": man, "remaining": 500.0, "showing": True, "status": "", "dest": "fineart"}
+    n_cmds = len(hud.build(1280, 720, hst))
+    hud.big_open = True
+    n_big = len(hud.build(1280, 720, hst))
+    _W.maze = False
+    wst = {"route_full": wroute, "maneuver": wman, "remaining": 3000.0, "showing": True, "status": "",
+           "dest": "p:link_s_logic"}
+    hud.big_open = False
+    hud.big_open = True                       # reopened outside the maze: the Lumberland map
+    n_world = len(hud.build(1280, 720, wst))
+    # big map: zoom about the cursor, pan by dragging, click the maze outline, back with the Lumberland button
+    from .hud import MAZE, WORLD
+    L = hud._layout
+    bx, by, bw, bh = L["big"]
+    cx, cy = bx + bw / 2, by + bh / 2
+    assert hud.big_frame is WORLD
+    c0 = np.array(hud.big_center, float)
+    assert hud.scroll(cx, cy, 3) and hud.big_zoom > 1.5, "big map didn't zoom"
+    hud.press(cx, cy); hud.drag(cx + 60, cy + 40); hud.release(cx + 60, cy + 40)
+    assert np.linalg.norm(np.array(hud.big_center) - c0) > 1, "big map didn't pan"
+    hud.big_zoom = 1.0
+    hud.build(1280, 720, wst)
+    mx, my, mw, mh = hud._maze_rect(hud._big_view(hud._layout))
+    hud.press(mx + mw / 2, my + mh / 2); hud.release(mx + mw / 2, my + mh / 2)
+    assert hud.big_frame is MAZE, "clicking the maze didn't open the maze map"
+    hud.build(1280, 720, wst)
+    wx, wy, ww, wh = hud._layout["big_world"]
+    hud.press(wx + ww / 2, wy + wh / 2); hud.release(wx + ww / 2, wy + wh / 2)
+    assert hud.big_frame is WORLD, "the Lumberland button didn't go back"
+    hud.big_open = False
+    _W.maze = True
+    assert n_cmds > 10 and n_big > 10 and n_world > 10
+    print(f"pipeline: {len(st)} state keys, maze route {len(route)} points ({man['text']}), "
+          f"world route {len(wroute)} points ({wman['text']}), waypoint route {len(wp_route)} points, "
+          f"hud {n_cmds}/{n_big}/{n_world} cmds", flush=True)
+    _test_statspanel()
     from .backends import current
     be = current()
     print("backend:", be.NAME, flush=True)
+    if sys.platform == "darwin":
+        from . import overlay_app  # noqa: F401 (PyObjC checks the view classes' method signatures on import)
     if sys.platform != "darwin" or os.environ.get("LT2_SELFTEST_QT") == "1":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtGui import QImage
@@ -178,15 +207,14 @@ def run():
         ov.render(img)
         assert img.pixelColor(320, 250).alpha() > 0, "overlay didn't paint"
         from .qt_app import paint_cmds
-        if p is not None:
-            himg = QImage(1280, 720, QImage.Format_ARGB32)
-            himg.fill(0)
-            from PySide6.QtGui import QPainter
-            qp = QPainter(himg)
-            hud.big_open = False
-            paint_cmds(qp, hud.build(1280, 720, hst), {"map": QImage.fromData(_W.images["map"], "PNG")})
-            qp.end()
-            assert himg.pixelColor(1100, 600).alpha() > 0, "HUD didn't paint"
+        himg = QImage(1280, 720, QImage.Format_ARGB32)
+        himg.fill(0)
+        from PySide6.QtGui import QPainter
+        qp = QPainter(himg)
+        paint_cmds(qp, hud.build(1280, 720, hst), {k: QImage.fromData(v) for k, v in images.items()})
+        qp.end()
+        assert any(himg.pixelColor(x, y).alpha() > 0 for x in range(0, 1280, 16) for y in range(0, 720, 16)), \
+            "HUD didn't paint"
         print("qt: overlay and HUD painted", flush=True)
         if sys.platform == "win32" and os.environ.get("LT2_SELFTEST_WGC") == "1":
             _test_window_capture(app)

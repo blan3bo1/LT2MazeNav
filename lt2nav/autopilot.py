@@ -1,9 +1,9 @@
 """Autopilot: drive the car along the anchored route by pressing W/A/S/D in the Roblox window.
 
-Controller (called once per tracker update, ~4-8 Hz)
+Controller (called once per position update, ~10-15 Hz)
   - pure pursuit: aim at the route point `lookahead` studs ahead of the car; the heading error sets the steering.
-    Roblox's vehicle camera swings after the car with a lag, so the car's heading is estimated as the camera
-    heading plus (lag x camera turn rate); steering on the raw camera heading oversteers and weaves.
+    The car's heading comes from its exact positions (Roblox's debug stats) over the last ~0.25 s, so it trails
+    the car a little: it is led by (lag x turn rate).
   - speed: slow target speed, lower when the error is large or a sharp bend is coming. The car's response to W
     differs a lot between machines (LT2 car acceleration depends on the game's framerate), so the controller
     LEARNS it while driving: acceleration per unit of throttle duty is measured from the tracked speed and the
@@ -15,8 +15,9 @@ Keys (100 Hz thread)
   - steering/throttle amounts are turned into key-press duty cycles over a 0.15 s period
   - key events go through the OS backend (lt2nav/backends); the app tells them from the player's own presses
 Safety
-  - every key is released when Roblox isn't the front app, when guidance is hidden (localizing), when commands
-    go stale (>0.6 s), on arrival, and when the player presses a driving key themselves (that also disengages).
+  - every key is released when Roblox isn't the front app, when there's no position (debug stats closed), when
+    commands go stale (>0.6 s), on arrival, and when the player presses a driving key themselves (that also
+    disengages).
 """
 import collections
 import math
@@ -61,36 +62,12 @@ def bend_ahead(route, within=25.0):
     return float(np.max(np.abs(h - h[0])))
 
 
-def open_direction(bev, car_f=10.0, reach=40.0, max_deg=75):
-    """Most open driving direction in the network's local floor map (camera frame, + = right of the camera).
-    Returns (angle, free length along it, free length straight ahead) or (None, 0, None) without a map."""
-    if bev is None:
-        return None, 0.0, None
-    from .bev import GRID, RES, FWD1, LAT0
-    floor = np.asarray(bev) > 0.0
-    r = np.arange(1.0, reach, 1.0)
-    best, best_s, best_free, ahead = None, -1e9, 0.0, None
-    for deg in range(-max_deg, max_deg + 1, 5):
-        a = math.radians(deg)
-        f = car_f + r * math.cos(a); l = r * math.sin(a)
-        i = np.floor((FWD1 - f) / RES).astype(int); j = np.floor((l - LAT0) / RES).astype(int)
-        ok = (i >= 0) & (i < GRID) & (j >= 0) & (j < GRID)
-        fl = np.zeros(len(r), bool); fl[ok] = floor[i[ok], j[ok]]
-        free = float(r[np.argmin(fl)] if not fl.all() else reach)
-        if deg == 0:
-            ahead = free
-        s = free - 0.08 * abs(deg)
-        if s > best_s:
-            best, best_s, best_free = a, s, free
-    return best, best_free, ahead
-
-
 class Autopilot:
     def __init__(self, frontmost=lambda: True, cruise=16.0, slow=9.0, max_steer_err=math.radians(30), keys=True,
-                 cam_lag=0.35):
+                 heading_lag=0.12):
         """keys: True = this OS's synthetic keyboard (backends), False = none (simulation), or a Keys object."""
         self.frontmost = frontmost
-        self.cruise, self.slow, self.max_steer_err, self.cam_lag = cruise, slow, max_steer_err, cam_lag
+        self.cruise, self.slow, self.max_steer_err, self.heading_lag = cruise, slow, max_steer_err, heading_lag
         self.keys = (_default_keys() if keys is True else keys) if keys else None
         self.lock = threading.Lock()
         self.enabled = False
@@ -143,13 +120,14 @@ class Autopilot:
         if st.get("arrived") or (rem is not None and rem < 25):
             self.disengage("Autopilot: arrived")
             return
-        if st.get("render") is None:
+        hd = engine.car_heading() if st.get("route") is not None else None
+        if hd is None:
             self._search(engine, now)
             return
         self.t_seen = now
-        sm = engine.smoother
-        lead = float(np.clip(self.cam_lag * sm.yaw.dx, -math.radians(45), math.radians(45)))
-        yaw = sm.yaw.x + lead                       # car heading = camera heading + what the camera hasn't caught up on
+        yaw, rate = hd
+        # the heading comes from the last ~0.25 s of positions: lead it by what the car turned since
+        yaw += float(np.clip(self.heading_lag * rate, -math.radians(45), math.radians(45)))
         fwd = np.array([-math.sin(yaw), -math.cos(yaw)])
         right = np.array([math.cos(yaw), -math.sin(yaw)])
         route = st["route"]
@@ -193,51 +171,14 @@ class Autopilot:
             self.steer, self.throttle, self.t_cmd = steer, thr, now
             self.status = {"drive": "Autopilot on", "reverse": "Autopilot: reversing to turn", "unstick": "Autopilot: backing up"}[self.mode]
 
-    def _search(self, engine, now, coast=1.5, give_up=60.0):
-        """Lost the position. A parked car sends the same picture forever and never re-localizes, so keep exploring:
-        first hold the last steering briefly (most drop-outs are short), then drive toward the most open floor the
-        network sees around the car (its local floor map needs no position), backing out with lock when the way
-        ahead is blocked or the picture stops changing. Stop after give_up seconds."""
+    def _search(self, engine, now, coast=1.0):
+        """No position (the debug stats closed or unreadable) or no route: keep the last steering for a moment (most
+        drop-outs are a frame or two), then stop and wait."""
         lost = now - getattr(self, "t_seen", now)
-        still = bool(getattr(engine.tracker, "still", False))
-        if getattr(engine, "zoomed_out", False) and now - getattr(self, "t_zoom", 0.0) > 0.4:
-            self.t_zoom = now
-            self.zoom_taps = getattr(self, "zoom_taps", 0) + 1
-            if self.zoom_taps <= 12 and self.keys is not None and self.frontmost():
-                self.keys.tap("i")              # Roblox: I zooms the camera in
-        elif not getattr(engine, "zoomed_out", False):
-            self.zoom_taps = 0
-        if lost > give_up:
-            steer, thr, status = 0.0, 0.0, "Autopilot waiting (localizing)"
-        elif lost < coast:
-            steer, thr, status = 0.5 * self.steer, 0.4, "Autopilot: localizing…"
+        if lost < coast:
+            steer, thr, status = 0.5 * self.steer, 0.3, "Autopilot: waiting for your position…"
         else:
-            status = "Autopilot: exploring (localizing)"
-            ang, free, ahead = open_direction(getattr(engine, "last_bev", None))
-            if now < getattr(self, "search_back_until", 0.0):
-                steer, thr = self.search_steer, -0.8
-            else:
-                if still and self.throttle > 0:
-                    self.still_since = getattr(self, "still_since", None) or now
-                else:
-                    self.still_since = None
-                blocked = ahead is not None and ahead < 7.0 and free < 12.0
-                if blocked or (self.still_since is not None and now - self.still_since > 1.0):
-                    # reverse with the opposite lock: the nose swings toward the open side
-                    side = math.copysign(1.0, ang) if ang else -getattr(self, "search_steer", -1.0)
-                    self.search_back_until, self.still_since = now + 1.2, None
-                    self.search_steer = -side
-                    steer, thr = self.search_steer, -0.8
-                elif ang is None:
-                    steer, thr = 0.0, 0.35
-                elif ahead is not None and ahead >= 14.0:
-                    # the way ahead is open: keep going straight-ish (circling sweeps the view and never re-localizes)
-                    a2, _, _ = open_direction(getattr(engine, "last_bev", None), max_deg=30)
-                    steer = float(np.clip((a2 or 0.0) / math.radians(60), -0.5, 0.5))
-                    thr = 0.45
-                else:
-                    steer = float(np.clip(ang / math.radians(35), -1, 1))
-                    thr = 0.35
+            steer, thr, status = 0.0, 0.0, "Autopilot waiting (open Roblox's debug stats: Shift+F3)"
         with self.lock:
             self.steer, self.throttle, self.t_cmd = steer, thr, now
             self.status = status

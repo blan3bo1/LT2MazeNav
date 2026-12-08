@@ -10,6 +10,9 @@ DEFAULTS = {
     "show_directions": True,    # turn-by-turn box above the minimap
     "stream_visible": True,     # overlay shows up in screen sharing / streams (Discord, OBS)
     "map_zoom": 1,              # index into hud.ZOOMS
+    "hud_corner": "tr",         # where the map / directions sit: tr, tl, br, bl (the debug stats fill both bottom corners)
+    "hud_opacity": 0.55,        # map / directions background opacity (debug-stats text shows through)
+    "camera_zoom": "normal",    # how far Roblox's camera sits behind the car (lt2nav/vehcam.py ZOOMS)
     "auto_stats_panel": True,   # open Roblox's debug stats (Shift+F3) when it isn't showing: exact position from it
 }
 
@@ -34,7 +37,8 @@ class Settings:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(self.v, indent=1))
+                # only what differs from the defaults, so a later change of default reaches everyone who left it
+                tmp.write_text(json.dumps({k: v for k, v in self.v.items() if v != DEFAULTS[k]}, indent=1))
                 tmp.replace(self.path)
             except OSError:
                 pass

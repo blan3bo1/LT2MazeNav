@@ -2,7 +2,6 @@
 import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import dijkstra
-from scipy.ndimage import distance_transform_edt
 from .voxel import V, world, index
 
 CLEAR = 4          # voxels of headroom needed (8 studs, a pickup)

@@ -1,13 +1,34 @@
-AR navigation arrows for the Lumber Tycoon 2 Tropics cave maze, with an optional autopilot.
+AR navigation and a sat-nav style map for Lumber Tycoon 2: all of Lumberland on the roads, and the Tropics cave
+maze, with an optional autopilot.
 
 > [!WARNING]
 > **Early release, not thoroughly tested.** Expect bugs. The macOS version was used in-game during development;
 > the Windows and Linux versions build and pass automated checks but haven't been tried against the real game yet.
-> In particular, reading your position from Roblox's debug stats (new in 0.3) has only been tested on macOS: on
-> Windows and Linux it may not work just yet. If it doesn't, the app falls back to its picture-based tracking.
+> In particular, reading your position from Roblox's debug stats has only been tested in the game on macOS. From
+> 0.4 on the app needs it: without the debug stats on screen it can't navigate.
 >
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
+
+## What's new in 0.4
+
+- **All of Lumberland.** The map now covers the whole island, using the
+  [Lumber Tycoon 2 Wiki's map](https://lumber-tycoon-2.fandom.com/wiki/Map:Lumberland). Pick any store, landmark,
+  region or cave from the wiki's interactive map (menu > Destination, by category), or click anywhere on the big
+  map. Routes follow the roads, with turn-by-turn directions and "Take the ferry" where it's needed. The map
+  switches to the maze map when you drive into the cave, and routes into and out of the maze join up at the
+  entrance.
+- **Big map you can zoom and move.** Scroll or pinch to zoom, drag to move, or use the + / − buttons. Smaller
+  places (caves, landforms, oddities) are named as you zoom in. Click the maze outline on the Lumberland map to
+  open the maze map, and "◂ Lumberland" to go back.
+- **No more AI model.** The position comes straight from Roblox's debug stats (Shift+F3), and the camera is worked
+  out the way Roblox places it: behind your car, following its heading. If the arrows sit too near or too far,
+  match Display > Camera distance to how far you've scrolled out. The app no longer downloads an
+  85 MB network or runs one: the download is much smaller and the app never goes online at all. **The debug stats must be on screen** (the app opens them for you). Without them
+  you get a message instead of a guess.
+- **Movable, see-through HUD.** The map and directions now sit top right (clear of the debug stats); Display > Map position moves them to any corner, and
+  Display > Map opacity makes them see-through, so the debug stats behind them stay readable.
+- The Model menu is gone (there's no model to pick).
 
 ## What's new in 0.3.1
 
@@ -62,12 +83,12 @@ anyway**. Play Roblox in a window or in its default (borderless) full screen. Th
 **Linux.** `tar -xJf LT2MazeNav-{{VERSION}}-Linux-x64.tar.xz` and run `LT2MazeNav/LT2MazeNav`. Needs an **X11**
 session (Wayland doesn't allow overlays over other apps) with a compositing desktop, and Roblox through Sober.
 
-On first launch the app downloads its model (about 85 MB) from this page and checks its SHA-256 before using it.
-
 ## Use
 
-Pick a destination from the menu (menu bar on macOS, tray icon on Windows / Linux) and drive into the maze: the
-blue arrows show the way, using whichever maze door is open today. **F8** turns the autopilot on and off; pressing
+Pick a destination from the menu (menu bar on macOS, tray icon on Windows / Linux), or click the minimap and then
+a spot on the big map, and drive. Keep Roblox's debug stats on screen (the app opens them: Shift+F3, Streaming page).
+The directions and map guide you along the roads; in the maze the blue arrows show the way through whichever maze
+door is open today. **F8** turns the autopilot on and off; pressing
 W, A, S, D, an arrow key or space yourself takes back control.
 
 ## Check your download
@@ -87,7 +108,7 @@ cosign verify-blob <file> --bundle <file>.sigstore.json \
 
 ## Privacy
 
-No account, no analytics. The only network access is the one-time model download from this GitHub page. The app
+No account, no analytics, no network access. The app
 looks at the Roblox window's picture and reads the Roblox client's log file only to tell whether you're in Lumber
 Tycoon 2; nothing is saved or sent anywhere.
 
