@@ -42,8 +42,11 @@ class NavGraph:
         def lookup(b):
             bk = ((b[:, 0].astype(np.int64) * ny) + b[:, 1]) * nz + b[:, 2]
             pos = np.searchsorted(sk, bk)
-            ok = (pos < len(sk)) & (sk[pos] == bk)
-            return ok, sid[pos[ok]]
+            ok = pos < len(sk)
+            ok2 = np.zeros_like(ok)
+            ok2[ok] = sk[pos[ok]] == bk[ok]
+            pos2 = pos[ok2]
+            return ok2, sid[pos2]
 
         rows, cols, w = [], [], []
         for dx, dz in [(1, 0), (0, 1), (1, 1), (1, -1)]:
