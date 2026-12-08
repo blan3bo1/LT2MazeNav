@@ -127,6 +127,35 @@ class NavEngine:
         return None if i1 <= 0 else (max(i0, 0), i1)
 
     # ------------------------------------------------------------------ motion from the positions
+    def _raycast_ground_y(self, fix):
+        """Raycast down from player coords using the 3D world model to confirm ground contact."""
+        if self.model is None:
+            return None
+        o = np.array([fix[0], fix[1] + 60.0, fix[2]], dtype=np.float32)
+        d = np.array([[0.0, -1.0, 0.0]], dtype=np.float32)
+        hit = self.model.cast(o, d, max_d=200.0)
+        if np.isfinite(hit[0]):
+            return float(o[1] - hit[0])
+        return None
+
+    def _stabilize_fix(self, fix, t):
+        """Keep position on-track: reject tiny Z/Y read noise, snap to raycast ground when plausible."""
+        fix = np.asarray(fix, float).copy()
+        gy = self._raycast_ground_y(fix)
+        if gy is not None and abs((fix[1] - 3.0) - gy) < 20.0:
+            # keep player-height relation stable (character root is ~3 studs above ground)
+            fix[1] = 0.7 * fix[1] + 0.3 * (gy + 3.0)
+        # If we have a previous fix, reject impossible lateral jumps that slipped through
+        # (PanelFeed already filters, but keep engine-side guard too).
+        if self.fix is not None:
+            dt = max(t - getattr(self, "_last_fix_t", t), 0.03)
+            max_d = 140.0 * dt + 8.0
+            d = float(np.linalg.norm(fix - self.fix))
+            if d > max_d:
+                # pull toward new reading but clamp to plausible movement
+                fix = self.fix + (fix - self.fix) * (max_d / d)
+        return fix
+
     def _motion(self, fix, t):
         self._hist.append((t, fix))
         self._hist = [(tt, p) for tt, p in self._hist if t - tt <= 1.0]
@@ -169,6 +198,7 @@ class NavEngine:
             fix = np.asarray(fix[:3], float)
         if self.fix is not None and np.linalg.norm(fix - self.fix) > 300:
             self.reset_tracking()                 # respawned / teleported
+        fix = self._stabilize_fix(fix, t)
         self._motion(fix, t)
         self.fix = fix
         self._last_fix_t = t
