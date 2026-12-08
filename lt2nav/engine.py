@@ -190,7 +190,7 @@ class NavEngine:
         if fix is None:
             # Keep last known position alive briefly so a momentary read miss (camera move/blur)
             # doesn't drop the whole overlay.
-            last_t = getattr(self, "_last_fix_t", None)
+            last_t = getattr(self, "_last_read_t", None)          # last real reading (not a held one)
             if self.fix is not None and last_t is not None and (t - last_t) < 2.5:
                 fix = self.fix
                 st["fix"] = True
@@ -201,6 +201,7 @@ class NavEngine:
                 return st
         else:
             fix = np.asarray(fix[:3], float)
+            self._last_read_t = t
         if self.fix is not None and np.linalg.norm(fix - self.fix) > 300:
             self.reset_tracking()                 # respawned / teleported
         fix = self._stabilize_fix(fix, t)

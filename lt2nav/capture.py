@@ -59,8 +59,6 @@ import os, subprocess, tempfile, threading
 
 
 class WindowGrabber:
-    MAX_W = 1600  # cap capture size (pose uses debug-stats coords, not pixels)
-
     def __init__(self, probe_timeout=3.0, half=True):
         self.mode = None
         self.half = half
@@ -91,17 +89,11 @@ class WindowGrabber:
         if self.mode is None:
             img = self._probe(window_id)
             if img is not None:
-                if img.shape[1] > self.MAX_W:
-                    s = self.MAX_W / img.shape[1]
-                    img = resize_area(img, self.MAX_W, int(round(img.shape[0] * s)))
                 return img
         img = grab(window_id) if self.mode == "quartz" else self._screencapture(window_id)
         if img is not None and width_pt and img.shape[1] > width_pt * 1.2:
             h = int(round(img.shape[0] * width_pt / img.shape[1]))
             img = resize_area(img, int(width_pt), h)
-        if img is not None and img.shape[1] > self.MAX_W:
-            s = self.MAX_W / img.shape[1]
-            img = resize_area(np.ascontiguousarray(img), self.MAX_W, int(round(img.shape[0] * s)))
         return img
 
 

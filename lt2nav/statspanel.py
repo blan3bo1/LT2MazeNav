@@ -300,9 +300,9 @@ class StatsPanel:
         bg = np.percentile(out, 30)
         return np.clip((out - bg) / max(float(out.max()) - bg, 40.0), 0, 1)
 
-    def read(self, bgr, origin=(0, 0)):
+    def read(self, bgr, origin=(0, 0), relocate=True):
         """(x, y, z) from a capture holding the panel (bgr; origin = its top-left in the located frame), or None.
-        Locates the panel first if needed."""
+        Locates the panel first if needed; relocate: on a miss, look for it again nearby once."""
         if self.loc is None:
             self.loc = self.locate(bgr)
             self.dy = None
@@ -332,11 +332,14 @@ class StatsPanel:
             # Before giving up: the panel may have shifted a little (camera/UI scale change).
             # Try a local re-locate around the old position, then a full locate.
             self.misses += 1
-            rel = self._relocate_near(bgr, origin)
+            rel = self._relocate_near(bgr, origin) if relocate else None
             if rel is not None:
                 self.loc = rel
-                self.misses = 0
-                return self.read(bgr, (0, 0))
+                self.misses -= 1                               # the retry counts this miss again
+                r = self.read(bgr, origin, relocate=False)     # one retry: the label may be there but not the numbers
+                if r is not None:
+                    self.misses = 0
+                return r
             if self.misses >= self.RELOCATE_AFTER:
                 self.loc = None
             return None

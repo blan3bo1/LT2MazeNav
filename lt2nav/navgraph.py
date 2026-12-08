@@ -54,7 +54,7 @@ class NavGraph:
                 a = coords
                 b = a + np.array([dx, dy, dz], dtype=np.int32)
                 ok = (b[:, 0] >= 0) & (b[:, 0] < nx) & (b[:, 1] >= 0) & (b[:, 1] < ny) & (b[:, 2] >= 0) & (b[:, 2] < nz)
-                a2, b2 = a[ok], b[ok]
+                b2 = b[ok]
                 good, bid = lookup(b2)
                 # source node IDs = indices in coords; np.flatnonzero(ok) maps a2 rows back to coords indices
                 ia = np.flatnonzero(ok).astype(np.int32)[good]
