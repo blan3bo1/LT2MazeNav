@@ -78,7 +78,8 @@ class Worker(threading.Thread):
         self.panel = PanelFeed()        # exact position from Roblox's debug stats panel, when it is open
         self.auto_panel = True          # open the panel (Shift+F3) when it isn't showing
         self._panel_wait = None         # since when the coordinates have been missing while in game
-        self._panel_state = None        # None | "trying" | "done" (seen: the player is in charge) | "gave_up"
+        self._panel_state = None        # None | "trying" | "gave_up"
+        self._panel_gave_up = 0.0
         self._panel_opens = self._panel_pages = 0
         self.keysampler = backend.KeySampler()
         self.keysampler.start()
@@ -352,20 +353,25 @@ class Worker(threading.Thread):
     PAGE_STEP = 0.8      # s between key presses (time for the game to draw the result and us to read it)
     MAX_OPENS = 2        # Shift+F3 presses (it toggles: never keep hammering it)
     MAX_PAGES = 10       # Shift+1 presses (cycles the stats pages; the coordinates are on "Streaming")
+    RETRY_AFTER = 60.0   # s after a failed attempt before trying again
 
     def _panel_autoopen(self, frame, t):
         """Bring up the coordinates in Roblox's debug stats so the exact position can be read from them:
         Shift+F3 shows the stats (only when no stats page is showing: it toggles), Shift+1 steps through the pages
         until "Streaming" (the game remembers the last page). One key press at a time, each result read before
-        the next. Only while Roblox is the frontmost app (keys go to whatever is), never while the autopilot drives,
-        and once the coordinates have shown the player is in charge: closing them keeps them closed."""
+        the next. Only while Roblox is the frontmost app (keys go to whatever is) and never while the autopilot drives.
+        Whenever the coordinates go missing (closed, a respawn, a rejoin) they are brought back after a few seconds;
+        the Display menu toggle turns this off. After a failed attempt it tries again a minute later."""
         if self.panel.visible(t):
             if self._panel_state == "trying":
                 print("stats panel: coordinates showing", flush=True)
-            self._panel_state = "done"
-            self._panel_wait = None
+            self._panel_state, self._panel_wait = None, None
+            self._panel_opens = self._panel_pages = 0
             return
-        if self._panel_state in ("done", "gave_up") or not self.auto_panel or self.autopilot.enabled:
+        if self._panel_state == "gave_up" and t - self._panel_gave_up > self.RETRY_AFTER:
+            self._panel_state, self._panel_wait = None, None
+            self._panel_opens = self._panel_pages = 0
+        if self._panel_state == "gave_up" or not self.auto_panel or self.autopilot.enabled:
             return
         if not self.be.frontmost(self.win) or not self.be.post_access_ok():
             self._panel_wait = None
@@ -378,9 +384,11 @@ class Worker(threading.Thread):
         try:
             if getattr(self, "_keys", None) is None:
                 self._keys = self.be.Keys()
-            if self.panel.sp.any_page(PanelFeed.region(frame)):
+            # the stats open with the network page on the left and nothing on the right until Shift+1: look for a
+            # page anywhere below the top bar, or a second Shift+F3 would close what the first opened
+            if self.panel.sp.any_page(frame[frame.shape[0] // 12:]):
                 if self._panel_pages >= self.MAX_PAGES:
-                    self._panel_state = "gave_up"
+                    self._panel_state, self._panel_gave_up = "gave_up", t
                     print("stats panel: no coordinates page found", flush=True)
                     return
                 self._keys.combo("shift", "1")
@@ -388,7 +396,7 @@ class Worker(threading.Thread):
                 print("stats panel: Shift+1", flush=True)
             else:
                 if self._panel_opens >= self.MAX_OPENS:
-                    self._panel_state = "gave_up"
+                    self._panel_state, self._panel_gave_up = "gave_up", t
                     print("stats panel: didn't open", flush=True)
                     return
                 self._keys.combo("shift", "f3")
@@ -396,7 +404,7 @@ class Worker(threading.Thread):
                 print("stats panel: Shift+F3", flush=True)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-            self._panel_state = "gave_up"
+            self._panel_state, self._panel_gave_up = "gave_up", t
             return
         self._panel_state = "trying"
         self._panel_wait = t
