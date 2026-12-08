@@ -27,3 +27,4 @@ data/cells.npz
 data/floormap.npz
 data/drives.json
 data/drives_meta.json
+_user/
