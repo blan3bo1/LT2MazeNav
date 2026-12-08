@@ -74,13 +74,13 @@ class NavGraph:
         self.coords = coords
         # Precompute "underground": nodes with solid overhead below ground level.
         # (Needed by router/minimap; keeps us from retaining the full occ grid.)
-        top = np.full((nx, nz), -1, dtype=np.int16)
-        occ_any = occ.any(1)
-        iy = np.arange(ny, dtype=np.int16)[:, None]
-        # top solid voxel per column
-        col_top = np.where(occ_any, (occ_any * iy).max(0), -1).astype(np.int16)
-        top = col_top
-        covered = coords[:, 1] <= top[coords[:, 0], coords[:, 2]]
+        top_solid = np.full((nx, nz), -1, dtype=np.int16)
+        for y in range(ny - 1, -1, -1):
+            layer = occ[:, y, :]
+            hit = layer & (top_solid < 0)
+            if hit.any():
+                top_solid[hit] = y
+        covered = coords[:, 1] <= top_solid[coords[:, 0], coords[:, 2]]
         from .voxel import world as _world
         xyz_y = _world(coords[:, 0].astype(int), coords[:, 1].astype(int), coords[:, 2].astype(int))[1] - V / 2
         self.underground = covered & (xyz_y < -30.0)
