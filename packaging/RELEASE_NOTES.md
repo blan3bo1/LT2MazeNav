@@ -9,6 +9,14 @@ AR navigation arrows for the Lumber Tycoon 2 Tropics cave maze, with an optional
 > **Completely vibecoded.** The code was written by an AI coding assistant (Claude), directed and play-tested by
 > a human but not reviewed line by line. Read it, and use it, with that in mind.
 
+## What's new in 0.3.1
+
+- **Debug-stats coordinates at any display scaling.** 0.3.0 only found Roblox's stats panel at the text sizes of a
+  Mac screen, so on Windows with display scaling at 125, 150 or 175 % (the default on many laptops) the coordinates
+  were never read, and the automatic Shift+F3 opened the stats and then closed them again. The app now measures the
+  panel's text size from the picture, so any scaling from 100 to 300 % works, and it copes better with how Windows
+  draws the text. Tested with real and simulated panels at those sizes; still waiting on a real Windows test.
+
 ## What's new in 0.3
 
 - **Exact position from Roblox's debug stats.** Roblox's built-in stats panel (Shift+F3, "Streaming" page) shows

@@ -6,13 +6,18 @@ game window, so reading it is a matter of cutting the line into character cells 
 glyph. No OCR library, a fraction of a millisecond per frame.
 
 Everything is done at a canonical scale (16 px character advance, 34 px line pitch: macOS Retina); a capture at
-another scale is resized first. The label is found once by template correlation, after which only the coordinate
-line is read; the label is re-checked each read and searched for again when it moves.
+another scale is resampled first. The text size depends on the display (Windows display scaling of 100/125/150/175 %,
+Retina or not), so the scale is measured from the picture: in a fixed-width font the text repeats every character
+advance, which shows as peaks in its horizontal autocorrelation. The label is then found by template correlation at
+that scale, after which only the coordinate line is read. Characters are matched with blurred, normalised templates
+(Windows and macOS anti-alias the same font a little differently), each cell re-aligned by a pixel or two, against
+only the characters the coordinate line can hold; the strict "(x: .., y: .., z: ..)" pattern is the check.
 """
 import re
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage as ndi
 
 PITCH = 16          # canonical character advance (px)
 LINE = 34           # canonical line pitch (px)
@@ -52,8 +57,55 @@ def resize_mask(m, s):
     return resize_area((m * 255).astype(np.uint8), nw, nh) > 127
 
 
+def char_advance(bgr, lo=5.0, hi=30.0):
+    """Character advance (capture px) of the debug stats text in bgr, measured from the horizontal autocorrelation
+    of its ink (white strokes next to the panel's darkened box), or None when there's no such text."""
+    b = np.asarray(bgr)
+    mx = b.max(2)
+    dark = ndi.uniform_filter((mx < 120).astype(np.float32), 9) > 0.4      # the panel's darkened box
+    m = ((b.min(2) > INK) & dark).astype(np.float32)
+    m = m[m.sum(1) > 3]
+    if m.shape[0] < 4 or m.sum() < 200:
+        return None
+    n = 224
+    F = np.fft.rfft(m, n=2 * m.shape[1], axis=1)
+    A = np.fft.irfft(F * np.conj(F), axis=1)[:, :n].sum(0)
+    A = A / max(A[0], 1e-6)
+    lags = np.arange(n)
+
+    def score(adv, kmax):
+        d = adv * np.arange(1, kmax + 1)
+        d = d[d < n - 1]
+        if len(d) < 2:
+            return -1.0
+        # peaks at whole advances, troughs half way between
+        return float(np.interp(d, lags, A).mean() - np.interp(d - adv / 2, lags, A).mean())
+    cand = [(score(a, 5), float(a)) for a in np.arange(lo, hi + 1e-6, 0.05)]
+    best = max(c[0] for c in cand)
+    if best < 0.04:
+        return None
+    # a multiple of the advance scores about as well (every 2nd / 3rd peak): take the smallest that nearly ties
+    adv = next(a for v, a in cand if v >= 0.8 * best)
+    # then pin it down with every peak out to n px (the error shrinks with the number of advances)
+    fine = np.arange(adv - 0.15, adv + 0.15 + 1e-6, 0.005)
+    return float(fine[int(np.argmax([score(a, 40) for a in fine]))])
+
+
+ALLOWED = "0123456789.-,:()xyz"     # what the coordinate line can hold
+BLUR = 1.3                          # canonical px: template / cell blur before comparing
+
+
+def _norm(a):
+    """Zero-mean, unit-norm cells over the last two axes."""
+    a = a - a.mean((-2, -1), keepdims=True)
+    n = np.sqrt((a * a).sum((-2, -1), keepdims=True))
+    return a / np.maximum(n, 1e-6)
+
+
 class StatsPanel:
     RELOCATE_AFTER = 3
+    MIN_MATCH = 0.75                # mean template fit of an accepted line
+    PAGE_NCC = 0.42                 # header dashes "----- " correlation for "a stats page is showing"
 
     def __init__(self, font=FONT):
         z = np.load(font)
@@ -62,13 +114,40 @@ class StatsPanel:
         self.label = z["label"].astype(np.float32)            # (CELLH, len(LABEL) * PITCH)
         self.loc = None                                       # (x0, y0, scale): label cell origin in the capture
         self.misses = 0
+        self.dy = None                                        # the coordinate line's row offset last read at
+        self.idx = [self.chars.index(c) for c in ALLOWED if c in self.chars]
+        self.rchars = [self.chars[i] for i in self.idx]
+        self.G = _norm(ndi.gaussian_filter(self.glyphs[self.idx], (0, BLUR, BLUR))).reshape(len(self.idx), -1)
 
     # ---------------------------------------------------------------- locating
-    def locate(self, bgr, scales=(2.0, 1.0, 1.5, 1.25, 1.75, 2.5, 0.75), template=None, accept=0.75, need=0.5):
+    FALLBACK_SCALES = (2.0, 1.0, 1.6, 4 / 3, 8 / 7)
+
+    def scales_for(self, bgr, fallback=True):
+        """Scales to try: the one measured from the text first, then the usual ones (8 px advance: 100 % Windows /
+        non-Retina Mac; 16 px: Retina / 200 %; 10, 12, 14 px: 125, 150, 175 % Windows display scaling). With a
+        measured scale only the two commonest back it up (each try costs ~0.1 s, more on a 4K screen); with no
+        stats text found, all of them only if fallback."""
+        adv = char_advance(bgr)
+        if adv is None:
+            return self.FALLBACK_SCALES if fallback else ()
+        first = PITCH / adv
+        return (first,) + tuple(f for f in self.FALLBACK_SCALES[:2] if abs(f / first - 1) > 0.02)
+
+    def locate(self, bgr, scales=None, template=None, accept=0.75, need=0.5, refine=True):
         """Find the label in a capture of (part of) the game window. scale = canonical px per capture px; the
         scales are tried in turn until one matches clearly. Returns (x0, y0, scale) in capture pixels, or None."""
         from scipy.signal import fftconvolve
+        if scales is None:
+            scales = self.scales_for(bgr)
+        if not len(scales):
+            self._last_score = -1.0
+            return None
         g = np.asarray(bgr).min(2)
+        if template is None:
+            return self._locate_label(g, scales, accept=0.8 if accept == 0.75 else accept,
+                                      need=0.55 if need == 0.5 else need, refine=refine)
+        if isinstance(template, str):          # "ncc": the header dashes, grey correlation
+            return self._locate_label(g, scales, accept=accept, need=need, refine=False, template=self._dash)
         best = None
         for s in scales:
             # the template brought to the capture's scale (cheaper than bringing the capture to the template's);
@@ -95,9 +174,68 @@ class StatsPanel:
                 best = (float(sc[y, x]), float(x), float(y), s)
             if best[0] > accept:
                 break
+        self._last_score = -1.0 if best is None else best[0]
         if best is None or best[0] < need:
             return None
         return best[1], best[2], best[3]
+
+    def _label_template(self, s, T=None):
+        """The label (or template T) as a grey template at capture scale s (canonical px per capture px), zero
+        mean."""
+        T = self.label if T is None else T
+        if abs(s - 1.0) >= 1e-3:
+            from .imgops import resize_area
+            h0, w0 = T.shape
+            T = resize_area((T * 255).astype(np.uint8), max(1, round(w0 / s)), max(1, round(h0 / s))).astype(np.float32)
+        T = ndi.gaussian_filter(T.astype(np.float32), 0.6)
+        return T - T.mean()
+
+    def _ncc(self, g, T):
+        """Normalised cross-correlation of zero-mean template T over grey image g ('valid' positions)."""
+        from scipy.signal import fftconvolve
+        h, w = T.shape
+        num = fftconvolve(g, T[::-1, ::-1], mode="valid")
+        c1 = np.pad(g.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+        c2 = np.pad((g * g).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+        s1 = c1[h:, w:] - c1[:-h, w:] - c1[h:, :-w] + c1[:-h, :-w]
+        s2 = c2[h:, w:] - c2[:-h, w:] - c2[h:, :-w] + c2[:-h, :-w]
+        var = np.maximum(s2 - s1 * s1 / (h * w), 30.0 ** 2 * h * w)      # flat areas: no text, no score
+        return num / (np.sqrt(var) * np.sqrt((T * T).sum()) + 1e-6)
+
+    def _locate_label(self, g, scales, accept, need, refine, template=None):
+        g = ndi.gaussian_filter(g.astype(np.float32), 0.6)
+        best = None
+        for s in scales:
+            T = self._label_template(s, template)
+            if g.shape[0] < T.shape[0] or g.shape[1] < T.shape[1]:
+                continue
+            sc = self._ncc(g, T)
+            y, x = divmod(int(np.argmax(sc)), sc.shape[1])
+            if best is None or sc[y, x] > best[0]:
+                best = (float(sc[y, x]), float(x), float(y), s)
+            if best[0] > accept:
+                break
+        self._last_score = -1.0 if best is None else best[0]
+        if best is None or best[0] < need:
+            return None
+        sc0, x, y, s0 = best
+        if refine and template is None:
+            # the scale is never exact: nudge it around the found label (a small crop, cheap)
+            w0, h0 = self.label.shape[1] / s0, self.label.shape[0] / s0
+            xa, ya = max(int(x - 0.04 * w0) - 4, 0), max(int(y) - 4, 0)
+            crop = g[ya:ya + int(h0) + 8, xa:xa + int(w0 * 1.08) + 8]
+            for f in np.arange(0.97, 1.0301, 0.0025):
+                T = self._label_template(s0 * f)
+                if crop.shape[0] < T.shape[0] or crop.shape[1] < T.shape[1]:
+                    continue
+                c = self._ncc(crop, T)
+                yy, xx = divmod(int(np.argmax(c)), c.shape[1])
+                if c[yy, xx] > sc0:
+                    sc0, x, y, s1 = float(c[yy, xx]), float(xa + xx), float(ya + yy), s0 * f
+                    best = (sc0, x, y, s1)
+            x, y, s0 = best[1], best[2], best[3]
+            self._last_score = sc0
+        return x, y, s0
 
     def any_page(self, bgr):
         """Is some page of the debug stats showing? Every page has "----- Title -----" header lines. Looks for a
@@ -105,31 +243,100 @@ class StatsPanel:
         if getattr(self, "_dash", None) is None:
             d = self.glyphs[self.chars.index("-")]
             self._dash = np.concatenate([d] * 5 + [np.zeros_like(d)], 1)
-        scales = (self.loc[2],) if self.loc else (2.0, 1.0)
-        # at half resolution the dashes come out one pixel row thick against the template's two: lower bar
-        return any(self.locate(bgr, scales=(s,), template=self._dash, accept=9, need=0.45 if s > 1.2 else 0.8)
+        if self.loc:
+            scales = (self.loc[2],)
+        else:
+            adv = char_advance(bgr)
+            scales = (PITCH / adv,) if adv else (2.0, 1.0)
+        return any(self.locate(bgr, scales=(s,), template="ncc", accept=self.PAGE_NCC, need=self.PAGE_NCC)
                    is not None for s in scales)
 
     # ---------------------------------------------------------------- reading
-    def read_line(self, m):
-        """Text of a canonical-scale ink mask of one line (CELLH tall, starting at a cell boundary)."""
-        out = []
-        G = self.glyphs
-        n = m.shape[1] // PITCH
+    def read_line(self, m, x_first, n=48):
+        """Text and mean fit of a canonical-scale grey line (CELLH rows, 0..1 ink) whose first cell starts at column
+        x_first. Each cell may sit a couple of pixels off the grid (the scale is never exact); the offset carries on
+        to the next cell."""
+        Hm, Wm = m.shape
+        mb = ndi.gaussian_filter(m, BLUR)
+        # every window position at once: (Wm - PITCH + 1, CELLH * PITCH) -> fit with every glyph
+        win = np.lib.stride_tricks.sliding_window_view(mb, (Hm, PITCH))[0]
+        sc = _norm(win).reshape(win.shape[0], -1) @ self.G.T
+        bj = sc.argmax(1)
+        bv = sc[np.arange(len(bj)), bj]
+        out, fits, off = [], [], 0
         for k in range(n):
-            c = m[:, k * PITCH:(k + 1) * PITCH].astype(np.float32)
-            if c.sum() < 4:
+            x = x_first + k * PITCH + off
+            if x + PITCH > Wm or x < 0:
+                break
+            if (m[:, x + 3:x + PITCH - 3] > 0.5).sum() < 5:
                 out.append(" ")
                 continue
-            best, bd = "?", 1e9
-            for dx in (-1, 0, 1):            # tolerate a pixel of misalignment
-                cc = np.roll(c, dx, 1)
-                d = np.abs(G - cc[None]).sum((1, 2))
-                j = int(np.argmin(d))
-                if d[j] < bd:
-                    best, bd = self.chars[j], float(d[j])
-            out.append(best if bd <= 0.12 * CELLH * PITCH else "?")
-        return "".join(out)
+            xs = [xx for xx in range(x - 2, x + 3) if 0 <= xx < len(bv)]
+            xb = max(xs, key=lambda xx: bv[xx])
+            out.append(self.rchars[bj[xb]])
+            fits.append(float(bv[xb]))
+            if bv[xb] > 0.6:
+                off += int(np.clip(xb - x, -1, 1))
+        return "".join(out), (float(np.mean(fits)) if fits else 0.0)
+
+    def grey(self, bgr, box, s, pad, origin=(0, 0)):
+        """Canonical-scale grey (0..1, ink = 1) of capture box b, padded by pad canonical px on every side."""
+        x, y, w, h = box
+        x, y = x - origin[0], y - origin[1]
+        p = pad / s
+        xa, ya = int(np.floor(x - p)) - 1, int(np.floor(y - p)) - 1
+        xb, yb = int(np.ceil(x + w + p)) + 2, int(np.ceil(y + h + p)) + 2
+        b = np.asarray(bgr)
+        x0c, y0c = max(xa, 0), max(ya, 0)
+        g = b[y0c:max(yb, 0), x0c:max(xb, 0)].min(2).astype(np.float32)
+        H, W = CELLH + 2 * pad, int(round(w * s)) + 2 * pad
+        if g.shape[0] < 2 or g.shape[1] < 2:
+            return np.zeros((H, W), np.float32)
+        if s < 1:
+            g = ndi.uniform_filter(g, max(2, int(round(1 / s))))      # shrinking: average, don't skip pixels
+        u = (np.arange(W) + 0.5) / s - 0.5 + (x - p) - x0c
+        v = (np.arange(H) + 0.5) / s - 0.5 + (y - p) - y0c
+        out = ndi.map_coordinates(g, np.meshgrid(v, u, indexing="ij"), order=1, mode="constant", cval=0.0)
+        bg = np.percentile(out, 30)
+        return np.clip((out - bg) / max(float(out.max()) - bg, 40.0), 0, 1)
+
+    def read(self, bgr, origin=(0, 0)):
+        """(x, y, z) from a capture holding the panel (bgr; origin = its top-left in the located frame), or None.
+        Locates the panel first if needed."""
+        if self.loc is None:
+            self.loc = self.locate(bgr)
+            self.dy = None
+            if self.loc is None:
+                return None
+            origin = (0, 0)
+        x0, y0, s = self.loc
+        _, line = self.boxes()
+        pad = 4
+        m = self.grey(bgr, line, s, pad, origin)
+        # the line can sit a few pixels off the label's line pitch (rounding at other text sizes): try rows around
+        # it, starting with the one that worked last time
+        rows = range(0, 2 * pad + 1)
+        if self.dy is not None:
+            rows = [self.dy] + [r for r in (self.dy - 1, self.dy + 1) if 0 <= r <= 2 * pad]
+        best = None
+        for dy in rows:
+            t, fit = self.read_line(m[dy:dy + CELLH], pad)
+            mt = _COORD.search(t.replace(" ", ""))
+            if mt is not None and fit >= self.MIN_MATCH and (best is None or fit > best[0]):
+                best = (fit, dy, mt)
+                if dy == self.dy and fit > 0.9:
+                    break                            # same row as last time and a clear fit: done
+        if best is None and self.dy is not None:
+            self.dy = None                           # look at every row next time
+        if best is None:
+            # after a few misses in a row the panel has moved (or closed): look for it again
+            self.misses += 1
+            if self.misses >= self.RELOCATE_AFTER:
+                self.loc = None
+            return None
+        self.misses = 0
+        self.dy = best[1]
+        return tuple(float(v) for v in best[2].groups())
 
     def label_score(self, mlab):
         """Fit of the label template to an ink mask (CELLH + 4 tall, 4 wider: the label +-2 px), best shift."""
@@ -151,48 +358,6 @@ class StatsPanel:
         line = (x0, y0 + LINE / s, 48 * PITCH / s, CELLH / s)
         return lab, line
 
-    def read(self, bgr, origin=(0, 0)):
-        """(x, y, z) from a capture holding the panel (bgr; origin = its top-left in the located frame), or None.
-        Locates the panel first if needed."""
-        if self.loc is None:
-            self.loc = self.locate(bgr)
-            if self.loc is None:
-                return None
-            origin = (0, 0)
-        x0, y0, s = self.loc
-        ox, oy = origin
-        _, line = self.boxes()
-
-        def crop(b, pad=0):
-            """Canonical-scale ink mask of box b, widened by pad canonical px on every side (zeros off the edge)."""
-            x, y, w, h = b
-            p = pad / s
-            xa, ya = int(round(x - ox - p)), int(round(y - oy - p))
-            wa, ha = int(round(w + 2 * p)), int(round(h + 2 * p))
-            c = bgr[max(ya, 0): ya + ha, max(xa, 0): xa + wa]
-            m = ink_at(c, s)
-            H, W = CELLH + 2 * pad, int(round(w * s)) + 2 * pad
-            out = np.zeros((H, W), bool)
-            y1, x1 = max(-ya, 0), max(-xa, 0)          # rows / columns cut off above / left of the capture
-            hh, ww = min(H - y1, m.shape[0]), min(W - x1, m.shape[1])
-            out[y1:y1 + hh, x1:x1 + ww] = m[:hh, :ww]
-            return out
-        ml = crop(line, 1)
-        mt = None
-        for dy in (1, 0, 2):                         # the line can sit a pixel off the label's grid
-            mt = _COORD.search(self.read_line(ml[dy:dy + CELLH, 1:]).replace(" ", ""))
-            if mt is not None:
-                break
-        if mt is None:
-            # the strict "(x: ., y: ., z: .)" pattern is the check; after a few misses in a row the panel has moved
-            # (or closed): look for it again on the next full capture
-            self.misses += 1
-            if self.misses >= self.RELOCATE_AFTER:
-                self.loc = None
-            return None
-        self.misses = 0
-        return tuple(float(v) for v in mt.groups())
-
 
 class PanelFeed:
     """Per-frame position source for the worker: finds the panel in the game frame (bottom right), reads it, and
@@ -207,6 +372,7 @@ class PanelFeed:
         self.last = None        # (t, (x, y, z)) last accepted reading
         self.cand = None        # a far reading waiting for confirmation
         self.t_seen = None      # when the panel was last read
+        self.n_try = 0
 
     @staticmethod
     def region(frame):
@@ -219,7 +385,9 @@ class PanelFeed:
             if t - self.t_try < self.LOCATE_EVERY:
                 return None
             self.t_try = t
-            self.sp.loc = self.sp.locate(q)
+            # no stats text measured: the panel is closed (cheap check); still try every usual scale now and then
+            self.n_try += 1
+            self.sp.loc = self.sp.locate(q, scales=self.sp.scales_for(q, fallback=self.n_try % 5 == 1))
             if self.sp.loc is None:
                 return None
         r = self.sp.read(q)

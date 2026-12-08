@@ -8,6 +8,29 @@ import sys
 import time
 
 
+def _test_statspanel():
+    """Read a real capture of Roblox's debug stats (8 px characters: 100 % Windows / non-Retina Mac) at the text sizes
+    of other displays (Windows display scaling 125..300 %, Retina). Source checkouts only (tests/data)."""
+    from pathlib import Path
+    import numpy as np
+    from .imgops import resize_area
+    from .statspanel import PanelFeed
+    f = Path(__file__).resolve().parents[1] / "tests" / "data" / "stats_streaming_8px.npz"
+    if not f.exists():
+        return
+    z = np.load(f)
+    crop, xyz = z["bgr"], tuple(z["xyz"])
+    for k in (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0):
+        c = crop if k == 1 else resize_area(crop, round(crop.shape[1] * k), round(crop.shape[0] * k))
+        frame = np.zeros((c.shape[0] * 3 + 40, c.shape[1] * 2 + 60, 3), np.uint8)
+        frame[:] = (40, 70, 40)
+        y0, x0 = frame.shape[0] - c.shape[0] - 20, frame.shape[1] - c.shape[1] - 30      # bottom right, like the game
+        frame[y0:y0 + c.shape[0], x0:x0 + c.shape[1]] = c
+        r = PanelFeed()(frame, 0.0)
+        assert r is not None and np.allclose(r, xyz, atol=0.006), f"stats panel at {k * 100:.0f} %: read {r}"
+    print("stats panel: read at 100-300 % text size", flush=True)
+
+
 def _test_window_capture(app):
     """Windows Graphics Capture of one of our own windows: does window-only capture work on this machine?"""
     from PySide6.QtWidgets import QWidget
@@ -122,6 +145,7 @@ def run():
               flush=True)
     else:
         print("model: none available (set LT2_SELFTEST_DOWNLOAD=1 to test the network)", flush=True)
+    _test_statspanel()
     key, centers = load_cells()
     assert len(centers) > 1000
     assert len(parts()) > 100
